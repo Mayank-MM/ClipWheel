@@ -26,7 +26,12 @@ from PySide6.QtGui import (
     QLinearGradient,
     QMouseEvent,
     QPainter,
-    QPac
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+    QScreen,
+    QTextOption,
     QWheelEvent,
 )
 from PIL import Image, ImageFilter
