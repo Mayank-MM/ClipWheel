@@ -1,6 +1,6 @@
 # ClipWheel
 
-A local-first Windows desktop clipboard history tool with a GTA 5–style radial wheel picker.
+A local-first Windows desktop clipboard history tool with a liquid-glass radial wheel picker.
 
 ## 1. Project Structure
 

@@ -1,4 +1,4 @@
-"""GTA-5 style radial clipboard wheel overlay built with PySide6."""
+"""Liquid-glass radial clipboard wheel overlay built with PySide6."""
 
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ LIGHT_PALETTE = _WheelPalette(
 
 
 class RadialWheelWidget(QWidget):
-    """Non-activating fullscreen overlay displaying a GTA-5 radial clipboard wheel."""
+    """Non-activating fullscreen overlay displaying a liquid-glass radial clipboard wheel."""
 
     item_selected = Signal(object)  # ClipItem
     cancelled = Signal()
