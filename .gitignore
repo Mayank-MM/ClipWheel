@@ -1,0 +1,29 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Python caches & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Packaging / build outputs
+build/
+dist/
+*.egg-info/
+*.spec
+
+# Local ClipWheel runtime data (never commit user clipboard history or keys)
+*.db
+*.db-wal
+*.db-shm
+*.dpapi
+settings.json
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
