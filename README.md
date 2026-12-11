@@ -1,6 +1,6 @@
 # ClipWheel
 
-A local-first Windows desktop clipboard history tool with a liquid-glass radial wheel picker.
+ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel right around your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), scroll or press `Tab` to flip through older pages, and hold `Ctrl` while drag-selecting text to copy selections automatically without pressing `Ctrl+C`. It also supports pinning favorite items, ignoring password managers and Windows clipboard exclusion flags, optional DPAPI/Fernet encryption at rest, and dark/light themes—100% offline with zero network access.
 
 ## Screenshots
 
