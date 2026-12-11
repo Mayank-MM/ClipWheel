@@ -107,14 +107,9 @@ class PasteCoordinator:
             if not img_bytes:
                 return False
             return self._platform.write_clipboard(image_png_bytes=img_bytes, max_retries=5)
-        if item.clip_type == ClipType.HTML:
-            return self._platform.write_clipboard(
-                text=item.text_content or "",
-                html=item.html_content,
-                max_retries=5,
-            )
         return self._platform.write_clipboard(
             text=item.text_content or "",
+            html=item.html_content,
             max_retries=5,
         )
 

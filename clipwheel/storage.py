@@ -151,6 +151,19 @@ class ClipboardStorage:
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_clips_pinned ON clips(pinned, last_used_at DESC);"
             )
+            # Reclassify text items that also carry rich HTML metadata as 'text'
+            # so copied prose/code displays as TXT rather than HTML.
+            cur.execute(
+                """
+                UPDATE clips
+                SET clip_type = ?
+                WHERE clip_type = ?
+                  AND text_content IS NOT NULL
+                  AND text_content != ''
+                  AND text_content != '(HTML content)'
+                """,
+                (ClipType.TEXT.value, ClipType.HTML.value),
+            )
             self._conn.commit()
 
     def close(self) -> None:
@@ -225,7 +238,8 @@ class ClipboardStorage:
         source_app: str = "",
         max_history: int = 100,
     ) -> ClipItem:
-        clip_type = ClipType.HTML if html else ClipType.TEXT
+        has_plain_text = bool(text and text != "(HTML content)")
+        clip_type = ClipType.TEXT if has_plain_text else (ClipType.HTML if html else ClipType.TEXT)
         content_hash = self.hash_text(text, html)
         size_bytes = len(text.encode("utf-8", errors="replace")) + (
             len(html.encode("utf-8", errors="replace")) if html else 0

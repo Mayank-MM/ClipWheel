@@ -106,12 +106,13 @@ def test_paste_with_restore(tmp_path: Path) -> None:
         restore_delay_sec=0.0,
     )
     try:
-        item = storage.add_text("pasted snippet")
+        item = storage.add_text("pasted snippet", html="<b>pasted snippet</b>")
         res = paster.paste_item(item, target_hwnd=999)
         assert res.copied is True
         assert res.pasted is True
         assert res.restored is True
         assert [e[0] for e in platform.events] == ["snapshot", "write", "focus", "ctrl_v", "restore"]
+        assert platform.events[1] == ("write", "pasted snippet", "<b>pasted snippet</b>", False)
     finally:
         storage.close()
 

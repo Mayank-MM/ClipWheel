@@ -39,12 +39,20 @@ def test_text_dedup_moves_to_top(tmp_path: Path) -> None:
 def test_html_and_image_storage_and_cleanup(tmp_path: Path) -> None:
     storage = ClipboardStorage(tmp_path)
     try:
-        html_item = storage.add_text(
+        rich_text_item = storage.add_text(
             "hello bold",
             html="Version:0.9\r\n<b>hello bold</b>",
             source_app="chrome.exe",
         )
-        assert html_item.clip_type == ClipType.HTML
+        assert rich_text_item.clip_type == ClipType.TEXT
+        assert rich_text_item.html_content == "Version:0.9\r\n<b>hello bold</b>"
+
+        html_only_item = storage.add_text(
+            "(HTML content)",
+            html="Version:0.9\r\n<div>only html</div>",
+            source_app="chrome.exe",
+        )
+        assert html_only_item.clip_type == ClipType.HTML
 
         png1 = _make_png((20, 120, 220), (320, 180))
         img_item = storage.add_image(png1, source_app="snippingtool.exe")
@@ -58,7 +66,7 @@ def test_html_and_image_storage_and_cleanup(tmp_path: Path) -> None:
         time.sleep(0.01)
         img_dup = storage.add_image(png1)
         assert img_dup.id == img_item.id
-        assert storage.count_items() == 2
+        assert storage.count_items() == 3
 
         # Delete item removes disk artifacts
         img_path = Path(img_item.image_path)
