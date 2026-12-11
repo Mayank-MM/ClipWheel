@@ -142,8 +142,10 @@ class ClipWheelApp:
 
         # Triggers -> Wheel
         self._triggers.open_wheel_requested.connect(self._open_wheel)
+        self._triggers.open_apps_wheel_requested.connect(self._open_apps_wheel)
         self._triggers.confirm_wheel_requested.connect(self._wheel.confirm_selection)
         self._triggers.cancel_wheel_requested.connect(self._wheel.cancel_wheel)
+        self._triggers.toggle_mode_requested.connect(self._toggle_wheel_mode)
         self._triggers.page_requested.connect(self._on_page_requested)
         self._triggers.cursor_moved.connect(self._wheel.update_cursor_global)
 
@@ -152,13 +154,16 @@ class ClipWheelApp:
         self._triggers.ctrl_select_copy_requested.connect(self._on_ctrl_select_copy_requested)
         self._triggers.ctrl_select_cancelled.connect(self._copy_badge.hide_if_armed)
 
-        # Wheel -> Paste / Pin
+        # Wheel -> Paste / Launch / Pin
         self._wheel.item_selected.connect(self._on_item_selected)
+        self._wheel.app_launched.connect(self._on_app_launched)
+        self._wheel.mode_toggle_requested.connect(self._toggle_wheel_mode)
         self._wheel.cancelled.connect(self._triggers.notify_wheel_cancelled)
         self._wheel.pin_toggled.connect(self._on_pin_toggled)
 
         # Tray -> Actions
         self._tray.show_wheel_triggered.connect(lambda: self._open_wheel(False))
+        self._tray.show_apps_wheel_triggered.connect(lambda: self._open_apps_wheel(False))
         self._tray.open_settings_triggered.connect(self._open_settings)
         self._tray.toggle_pause_triggered.connect(self._on_toggle_pause)
         self._tray.toggle_ctrl_select_copy_triggered.connect(self._on_toggle_ctrl_select_copy)
@@ -236,13 +241,34 @@ class ClipWheelApp:
         if self._settings_dialog is not None and self._settings_dialog.isVisible():
             self._settings_dialog.refresh_history_list()
 
+    def _quick_app_clip_items(self) -> list[ClipItem]:
+        return [
+            app.to_clip_item(idx)
+            for idx, app in enumerate(self._config.settings.get_quick_apps())
+        ]
+
     def _open_wheel(self, hold_mode: bool) -> None:
         if self._wheel.is_open:
             return
         # Capture target window BEFORE showing the wheel overlay.
         self._target_hwnd = self._platform.get_foreground_window_handle()
         items = self._storage.get_recent(limit=self._config.settings.max_history)
-        self._wheel.open_at_cursor(items, hold_mode=hold_mode)
+        self._wheel.open_at_cursor(items, hold_mode=hold_mode, mode="clipboard")
+
+    def _open_apps_wheel(self, hold_mode: bool) -> None:
+        if self._wheel.is_open:
+            return
+        self._target_hwnd = self._platform.get_foreground_window_handle()
+        self._wheel.open_at_cursor(self._quick_app_clip_items(), hold_mode=hold_mode, mode="apps")
+
+    def _toggle_wheel_mode(self) -> None:
+        if not self._wheel.is_open:
+            return
+        if self._wheel.current_mode == "apps":
+            items = self._storage.get_recent(limit=self._config.settings.max_history)
+            self._wheel.switch_mode("clipboard", items)
+        else:
+            self._wheel.switch_mode("apps", self._quick_app_clip_items())
 
     def _on_page_requested(self, direction: int) -> None:
         if direction >= 0:
@@ -253,9 +279,14 @@ class ClipWheelApp:
     def _on_item_selected(self, item: ClipItem) -> None:
         self._paster.paste_item_async(item, self._target_hwnd)
 
+    def _on_app_launched(self, item: ClipItem) -> None:
+        ok = self._platform.launch_target(item.app_target, item.app_args, item.app_workdir)
+        if not ok:
+            self._notices.notify.emit(f"Could not launch: {item.short_label}")
+
     def _on_pin_toggled(self, item_id: int) -> None:
         self._storage.toggle_pin(item_id)
-        if self._wheel.is_open:
+        if self._wheel.is_open and self._wheel.current_mode == "clipboard":
             items = self._storage.get_recent(limit=self._config.settings.max_history)
             self._wheel.refresh_items(items)
         if self._settings_dialog is not None and self._settings_dialog.isVisible():
@@ -286,6 +317,7 @@ class ClipWheelApp:
             self._settings_dialog = SettingsDialog(
                 get_settings=self._get_settings,
                 storage=self._storage,
+                discover_apps_fn=self._platform.discover_installed_apps,
             )
             self._settings_dialog.settings_applied.connect(self._apply_settings)
             self._settings_dialog.clear_history_requested.connect(self._on_clear_history)
@@ -314,7 +346,46 @@ class ClipWheelApp:
         self._tray.sync_from_settings()
 
 
+def _run_uninstaller(quiet: bool) -> int:
+    from clipwheel.installer_utils import uninstall_application
+
+    qt_app = QApplication(sys.argv)
+    qt_app.setApplicationName(__app_name__)
+
+    delete_data = False
+    if not quiet:
+        confirm = QMessageBox.question(
+            None,
+            f"Uninstall {__app_name__}",
+            f"Uninstall {__app_name__} and remove its shortcuts and startup entry?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return 0
+
+        data_ans = QMessageBox.question(
+            None,
+            f"Uninstall {__app_name__}",
+            "Also delete your saved clipboard history and settings?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        delete_data = data_ans == QMessageBox.StandardButton.Yes
+
+    uninstall_application(delete_user_data=delete_data)
+    if not quiet:
+        QMessageBox.information(
+            None,
+            f"Uninstall {__app_name__}",
+            f"{__app_name__} has been uninstalled.",
+        )
+    return 0
+
+
 def main() -> int:
+    if "--uninstall" in sys.argv:
+        return _run_uninstaller(quiet=("--quiet" in sys.argv or "/S" in sys.argv))
+
     mutex = _acquire_single_instance_lock()
     qt_app = QApplication(sys.argv)
     qt_app.setQuitOnLastWindowClosed(False)

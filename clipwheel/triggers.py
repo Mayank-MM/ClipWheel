@@ -24,6 +24,8 @@ WM_MBUTTONDOWN = 0x0207
 WM_MBUTTONUP = 0x0208
 WM_MOUSEWHEEL = 0x020A
 WM_XBUTTONDOWN = 0x020B
+WM_XBUTTONUP = 0x020C
+XBUTTON1 = 1
 
 WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
@@ -32,6 +34,7 @@ WM_SYSKEYUP = 0x0105
 
 VK_TAB = 0x09
 VK_ESCAPE = 0x1B
+VK_SPACE = 0x20
 VK_SHIFT = 0x10
 VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
@@ -319,8 +322,10 @@ class TriggerManager(QObject):
     """Global mouse/keyboard listener emitting thread-safe Qt signals."""
 
     open_wheel_requested = Signal(bool)  # hold_mode
+    open_apps_wheel_requested = Signal(bool)  # hold_mode
     confirm_wheel_requested = Signal()
     cancel_wheel_requested = Signal()
+    toggle_mode_requested = Signal()
     page_requested = Signal(int)  # +1 next, -1 prev
     cursor_moved = Signal(int, int)
     ctrl_select_dragging = Signal()
@@ -344,12 +349,20 @@ class TriggerManager(QObject):
         self._ctrl_vks_down: set[int] = set()
         self._hotkey_mods: frozenset[str] = frozenset({"ctrl", "alt"})
         self._hotkey_vk: int = ord("V")
+        self._apps_hotkey_mods: frozenset[str] = frozenset({"ctrl", "alt"})
+        self._apps_hotkey_vk: int = ord("A")
         self.reload_hotkey()
 
         self._hold_sm = MiddleHoldStateMachine(
             on_open_wheel=lambda: self.open_wheel_requested.emit(True),
             on_confirm_wheel=lambda: self.confirm_wheel_requested.emit(),
-            on_replay_click=self._replay_middle_click_async,
+            on_replay_click=lambda x, y: self._replay_click_async(self._platform.send_middle_click, x, y),
+            get_hold_ms=lambda: self._get_settings().hold_threshold_ms,
+        )
+        self._x1_hold_sm = MiddleHoldStateMachine(
+            on_open_wheel=lambda: self.open_apps_wheel_requested.emit(True),
+            on_confirm_wheel=lambda: self.confirm_wheel_requested.emit(),
+            on_replay_click=lambda x, y: self._replay_click_async(self._platform.send_x1_click, x, y),
             get_hold_ms=lambda: self._get_settings().hold_threshold_ms,
         )
         self._select_sm = CtrlSelectCopyStateMachine(
@@ -362,13 +375,22 @@ class TriggerManager(QObject):
         )
 
     def reload_hotkey(self) -> None:
+        s = self._get_settings()
         try:
-            mods, vk = parse_hotkey(self._get_settings().hotkey)
+            mods, vk = parse_hotkey(s.hotkey)
             self._hotkey_mods = mods
             self._hotkey_vk = vk
         except ValueError:
             self._hotkey_mods = frozenset({"ctrl", "alt"})
             self._hotkey_vk = ord("V")
+
+        try:
+            amods, avk = parse_hotkey(s.apps_hotkey)
+            self._apps_hotkey_mods = amods
+            self._apps_hotkey_vk = avk
+        except ValueError:
+            self._apps_hotkey_mods = frozenset({"ctrl", "alt"})
+            self._apps_hotkey_vk = ord("A")
 
     def start(self) -> None:
         if self._mouse_listener is None:
@@ -386,6 +408,7 @@ class TriggerManager(QObject):
 
     def stop(self) -> None:
         self._hold_sm.stop()
+        self._x1_hold_sm.stop()
         self._select_sm.stop()
         if self._mouse_listener is not None:
             try:
@@ -402,11 +425,12 @@ class TriggerManager(QObject):
 
     def notify_wheel_cancelled(self) -> None:
         self._hold_sm.on_external_cancel()
+        self._x1_hold_sm.on_external_cancel()
 
-    def _replay_middle_click_async(self, x: int, y: int) -> None:
+    def _replay_click_async(self, sender_fn: Callable[[int, int, int], bool], x: int, y: int) -> None:
         # Must run outside WH_MOUSE_LL hook callback to avoid stalling Windows input.
         t = threading.Thread(
-            target=self._platform.send_middle_click,
+            target=sender_fn,
             args=(x, y, SYNTHETIC_INPUT_TAG),
             daemon=True,
         )
@@ -466,6 +490,27 @@ class TriggerManager(QObject):
                 return False
             return True
 
+        x_btn = (int(getattr(data, "mouseData", 0) or 0) >> 16) & 0xFFFF
+        x1_enabled = settings.apps_trigger_mode in ("x1_hold", "both")
+        if msg == WM_XBUTTONDOWN and x_btn == XBUTTON1:
+            if not x1_enabled or self._is_wheel_open():
+                return True
+            pt = getattr(data, "pt", None)
+            x = int(pt.x) if pt is not None else 0
+            y = int(pt.y) if pt is not None else 0
+            self._x1_hold_sm.on_middle_down(x, y)
+            if self._mouse_listener is not None:
+                self._mouse_listener.suppress_event()
+            return False
+
+        if msg == WM_XBUTTONUP and x_btn == XBUTTON1:
+            if self._x1_hold_sm.state != _HoldState.IDLE:
+                self._x1_hold_sm.on_middle_up()
+                if self._mouse_listener is not None:
+                    self._mouse_listener.suppress_event()
+                return False
+            return True
+
         if msg == WM_MOUSEWHEEL and self._is_wheel_open():
             mouse_data = int(getattr(data, "mouseData", 0) or 0)
             delta = ctypes.c_short((mouse_data >> 16) & 0xFFFF).value
@@ -517,6 +562,7 @@ class TriggerManager(QObject):
         if wheel_open and is_down:
             if vk == VK_ESCAPE:
                 self._hold_sm.on_external_cancel()
+                self._x1_hold_sm.on_external_cancel()
                 self.cancel_wheel_requested.emit()
                 if self._key_listener is not None:
                     self._key_listener.suppress_event()
@@ -524,6 +570,11 @@ class TriggerManager(QObject):
             if vk == VK_TAB:
                 direction = -1 if "shift" in self._pressed_mods else 1
                 self.page_requested.emit(direction)
+                if self._key_listener is not None:
+                    self._key_listener.suppress_event()
+                return False
+            if vk == VK_SPACE:
+                self.toggle_mode_requested.emit()
                 if self._key_listener is not None:
                     self._key_listener.suppress_event()
                 return False
@@ -538,6 +589,19 @@ class TriggerManager(QObject):
             and self._hotkey_mods.issubset(self._pressed_mods)
         ):
             self.open_wheel_requested.emit(False)
+            if self._key_listener is not None:
+                self._key_listener.suppress_event()
+            return False
+
+        apps_hotkey_enabled = settings.apps_trigger_mode in ("hotkey", "both")
+        if (
+            apps_hotkey_enabled
+            and not wheel_open
+            and is_down
+            and vk == self._apps_hotkey_vk
+            and self._apps_hotkey_mods.issubset(self._pressed_mods)
+        ):
+            self.open_apps_wheel_requested.emit(False)
             if self._key_listener is not None:
                 self._key_listener.suppress_event()
             return False

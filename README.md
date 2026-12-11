@@ -1,6 +1,6 @@
 # ClipWheel
 
-ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel right around your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), scroll or press `Tab` to flip through older pages, and hold `Ctrl` while drag-selecting text to copy selections automatically without pressing `Ctrl+C`. It also supports pinning favorite items, ignoring password managers and Windows clipboard exclusion flags, optional DPAPI/Fernet encryption at rest, and dark/light themes—100% offline with zero network access.
+ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel right around your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), scroll or press `Tab` to flip through older pages, press `Space` (or `Ctrl+Alt+A` / optional Mouse Back hold) to switch to a dedicated **Quick Launch** wheel for apps, folders, and URLs, and hold `Ctrl` while drag-selecting text to copy selections automatically without pressing `Ctrl+C`. It also supports pinning favorite items, ignoring password managers and Windows clipboard exclusion flags, optional DPAPI/Fernet encryption at rest, and dark/light themes—100% offline with zero network access.
 
 ## Screenshots
 
@@ -22,6 +22,7 @@ Copypaste/
 ├── clipwheel/
 │   ├── __init__.py                 # Package metadata (__app_name__, __version__)
 │   ├── config.py                   # Persistent Settings dataclass & JSON ConfigManager (%LOCALAPPDATA%\ClipWheel)
+│   ├── installer_utils.py          # Windows install, shortcuts, Add/Remove Programs registration & uninstall helpers
 │   ├── models.py                   # ClipItem, ClipType (text, html, image), preview label formatters
 │   ├── storage.py                  # Thread-safe SQLite + compressed PNG/thumbnail storage + optional DPAPI/Fernet encryption
 │   ├── watcher.py                  # Background clipboard monitor with privacy filters & self-write suppression
@@ -38,7 +39,18 @@ Copypaste/
 │       ├── hover_badge.py          # Click-through floating pill confirming Ctrl+select auto-copy
 │       ├── settings_dialog.py      # Tabbed Settings & Pin/History manager dialog
 │       └── tray.py                 # System tray icon, pause/restore toggles, pin menu, clear history actions
+├── assets/
+│   ├── clipwheel.ico               # Multi-resolution Windows icon
+│   └── clipwheel.png               # Brand icon asset
+├── installer/
+│   ├── build_installer.ps1         # Builds dist/ClipWheel.exe and dist/ClipWheel-Setup.exe
+│   ├── setup_gui.py                # Standalone Windows Setup Wizard GUI (supports --silent / /S)
+│   ├── make_icon.py                # Generates clipwheel.ico and clipwheel.png
+│   └── ClipWheel.iss               # Optional Inno Setup 6 installer script
 └── tests/
+    ├── test_imports.py             # Module import verification
+    ├── test_installer.py           # Windows install/shortcut/uninstall round-trip tests
+    ├── test_quick_launch.py        # Quick Launch app config, wheel mode switching & launch signal tests
     ├── test_storage.py             # Deduplication, pinning, pruning, encryption migration
     ├── test_watcher.py             # Exclusion flags, ignored apps, pause & self-suppression
     ├── test_wheel_math.py          # Clockwise slice math, dead zone, screen edge clamping, paging
@@ -76,28 +88,27 @@ pytest -v
 
 ---
 
-## 3. Package as a Single `.exe` (PyInstaller)
+## 3. Build Windows Executable & Installer (`ClipWheel-Setup.exe`)
 
 1. Install PyInstaller inside your virtual environment:
    ```powershell
    pip install pyinstaller
    ```
 
-2. Build a single windowless executable (`--onefile --noconsole`):
+2. Run the automated build script to generate both the portable binary and the Windows Setup Wizard:
    ```powershell
-   pyinstaller --noconfirm --clean --onefile --windowed `
-     --name ClipWheel `
-     --hidden-import pynput.keyboard._win32 `
-     --hidden-import pynput.mouse._win32 `
-     --hidden-import win32timezone `
-     main.py
+   powershell -ExecutionPolicy Bypass -File .\installer\build_installer.ps1
    ```
-   > **Note:** Including `--hidden-import pynput.keyboard._win32` and `--hidden-import pynput.mouse._win32` ensures PyInstaller bundles `pynput`'s dynamic Win32 backends.
 
-3. Output binary will be at `dist\ClipWheel.exe`.
-   - Double-click `dist\ClipWheel.exe` to launch into the system tray.
-   - Data is stored locally in `%LOCALAPPDATA%\ClipWheel\` (`settings.json`, `history.db`, `images\`, `thumbs\`, and `key.dpapi` if encryption at rest is enabled).
-   - If Windows Defender SmartScreen flags a newly built unsigned binary, choose **More info -> Run anyway** (or sign the `.exe` with a code-signing certificate for distribution).
+   This outputs:
+   - `dist\ClipWheel.exe` — standalone single-file portable executable
+   - `dist\ClipWheel-Setup.exe` — Windows Setup Wizard (creates Start Menu/Desktop shortcuts, optional auto-start on Windows boot, and registers **ClipWheel** in **Settings -> Installed apps** with `--uninstall` support; also supports unattended `--silent` / `/S`)
+
+   > *(Optional)* If you have Inno Setup 6 installed, you can also compile [installer/ClipWheel.iss](installer/ClipWheel.iss) after building `dist\ClipWheel.exe`.
+   >
+   > Data is stored locally in `%LOCALAPPDATA%\ClipWheel\` (`settings.json`, `history.db`, `images\`, `thumbs\`, and `key.dpapi` if encryption at rest is enabled).
+   >
+   > If Windows Defender SmartScreen flags a newly built unsigned binary, choose **More info -> Run anyway** (or sign the `.exe` with a code-signing certificate for distribution).
 
 ---
 
@@ -113,6 +124,7 @@ pytest -v
 ### Radial Wheel & Triggers
 - [ ] Quick middle-click (`< 200 ms`) on a browser link opens a new tab normally; quick middle-click on a page toggles autoscroll normally.
 - [ ] Hold middle mouse button (`>= 200 ms`) -> wheel fades/scales in smoothly (`< 150 ms`) centered on the cursor without triggering autoscroll or opening links.
+- [ ] Press `Space` while the wheel is open (or press `Ctrl+Alt+A` / hold Mouse Back button if enabled) -> switches cleanly to the **Quick Launch** wheel and launches apps, folders, or URLs.
 - [ ] Hold `Ctrl` and drag-select text with the mouse -> automatically copies selection on mouse release (`Ctrl+Click` without drag remains unaffected).
 - [ ] Move mouse in any direction -> corresponding slice grows and center hub shows full preview.
 - [ ] Release middle button in the center dead zone, or press `Esc` -> closes without pasting.

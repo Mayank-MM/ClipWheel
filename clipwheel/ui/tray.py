@@ -56,6 +56,7 @@ class ClipWheelTray(QSystemTrayIcon):
     """System tray controller for ClipWheel."""
 
     show_wheel_triggered = Signal()
+    show_apps_wheel_triggered = Signal()
     open_settings_triggered = Signal()
     toggle_pause_triggered = Signal(bool)
     toggle_ctrl_select_copy_triggered = Signal(bool)
@@ -77,6 +78,9 @@ class ClipWheelTray(QSystemTrayIcon):
         self._menu = QMenu()
         self._show_action = QAction("Show Wheel Now", self._menu)
         self._show_action.triggered.connect(self.show_wheel_triggered.emit)
+
+        self._show_apps_action = QAction("Show Quick Launch Wheel", self._menu)
+        self._show_apps_action.triggered.connect(self.show_apps_wheel_triggered.emit)
 
         self._pause_action = QAction("Pause Capture", self._menu)
         self._pause_action.setCheckable(True)
@@ -110,6 +114,7 @@ class ClipWheelTray(QSystemTrayIcon):
         self._quit_action.triggered.connect(self.quit_triggered.emit)
 
         self._menu.addAction(self._show_action)
+        self._menu.addAction(self._show_apps_action)
         self._menu.addSeparator()
         self._menu.addAction(self._pause_action)
         self._menu.addAction(self._ctrl_select_copy_action)

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QFileInfo, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
+    QFileIconProvider,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -26,13 +30,71 @@ from PySide6.QtWidgets import (
 )
 
 from clipwheel.config import DEFAULT_IGNORED_APPS, Settings
-from clipwheel.models import ClipItem, ClipType
+from clipwheel.models import ClipItem, ClipType, QuickApp
 from clipwheel.storage import ClipboardStorage
 from clipwheel.triggers import parse_hotkey
 
 
+class _InstalledAppsPickerDialog(QDialog):
+    """Searchable picker listing installed Windows Start Menu apps."""
+
+    def __init__(
+        self,
+        apps: list[tuple[str, str]],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Pick Installed App")
+        self.setMinimumSize(420, 400)
+        self._apps = apps
+        self._icon_provider = QFileIconProvider()
+        self.selected_app: Optional[QuickApp] = None
+
+        layout = QVBoxLayout(self)
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("Search installed apps...")
+        self._search.textChanged.connect(self._filter)
+        layout.addWidget(self._search)
+
+        self._list = QListWidget()
+        self._list.itemDoubleClicked.connect(lambda _it: self._accept_current())
+        layout.addWidget(self._list)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._accept_current)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._filter("")
+
+    def _filter(self, query: str) -> None:
+        q = query.strip().lower()
+        self._list.clear()
+        for name, target in self._apps:
+            if q and q not in name.lower():
+                continue
+            item = QListWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, (name, target))
+            icon = self._icon_provider.icon(QFileInfo(target))
+            if not icon.isNull():
+                item.setIcon(icon)
+            self._list.addItem(item)
+        if self._list.count() > 0:
+            self._list.setCurrentRow(0)
+
+    def _accept_current(self) -> None:
+        cur = self._list.currentItem()
+        if cur is None:
+            return
+        name, target = cur.data(Qt.ItemDataRole.UserRole)
+        self.selected_app = QuickApp(name=name, target=target)
+        self.accept()
+
+
 class SettingsDialog(QDialog):
-    """Configuration dialog with Wheel, Triggers/Paste, and Privacy/History tabs."""
+    """Configuration dialog with Wheel, Triggers/Paste, Quick Launch, and Privacy/History tabs."""
 
     settings_applied = Signal(object)  # Settings
     clear_history_requested = Signal(bool)  # keep_pinned
@@ -42,14 +104,18 @@ class SettingsDialog(QDialog):
         self,
         get_settings: Callable[[], Settings],
         storage: ClipboardStorage,
+        discover_apps_fn: Optional[Callable[[], list[tuple[str, str]]]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._get_settings = get_settings
         self._storage = storage
+        self._discover_apps_fn = discover_apps_fn
+        self._quick_apps: list[QuickApp] = []
+        self._icon_provider = QFileIconProvider()
 
         self.setWindowTitle("ClipWheel Settings")
-        self.setMinimumSize(560, 450)
+        self.setMinimumSize(560, 470)
 
         root = QVBoxLayout(self)
         self._tabs = QTabWidget(self)
@@ -57,6 +123,7 @@ class SettingsDialog(QDialog):
 
         self._build_wheel_tab()
         self._build_triggers_tab()
+        self._build_quick_launch_tab()
         self._build_privacy_history_tab()
 
         self._buttons = QDialogButtonBox(
@@ -170,6 +237,60 @@ class SettingsDialog(QDialog):
 
         self._tabs.addTab(tab, "Triggers && Paste")
 
+    def _build_quick_launch_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        form = QFormLayout()
+        self._apps_trigger_combo = QComboBox()
+        self._apps_trigger_combo.addItem("Custom Hotkey + Space Toggle", "hotkey")
+        self._apps_trigger_combo.addItem("Hold Mouse Back (X1) + Space Toggle", "x1_hold")
+        self._apps_trigger_combo.addItem("Both (Mouse X1 Hold + Hotkey)", "both")
+        form.addRow("Quick Launch trigger:", self._apps_trigger_combo)
+
+        self._apps_hotkey_edit = QLineEdit()
+        self._apps_hotkey_edit.setPlaceholderText("e.g. ctrl+alt+a")
+        self._apps_hotkey_edit.textChanged.connect(self._validate_apps_hotkey_label)
+        form.addRow("Quick Launch hotkey:", self._apps_hotkey_edit)
+
+        self._apps_hotkey_status = QLabel("")
+        form.addRow("", self._apps_hotkey_status)
+        layout.addLayout(form)
+
+        layout.addWidget(
+            QLabel("Quick-Launch Apps (clockwise from 12 o'clock; press Space inside wheel to switch):")
+        )
+        self._apps_list = QListWidget()
+        layout.addWidget(self._apps_list)
+
+        add_row = QHBoxLayout()
+        installed_btn = QPushButton("Add Installed App...")
+        installed_btn.clicked.connect(self._add_installed_app)
+        file_btn = QPushButton("Add File / Folder...")
+        file_btn.clicked.connect(self._add_app_file)
+        url_btn = QPushButton("Add URL...")
+        url_btn.clicked.connect(self._add_app_url)
+        add_row.addWidget(installed_btn)
+        add_row.addWidget(file_btn)
+        add_row.addWidget(url_btn)
+        add_row.addStretch()
+        layout.addLayout(add_row)
+
+        order_row = QHBoxLayout()
+        up_btn = QPushButton("Move Up")
+        up_btn.clicked.connect(lambda: self._move_quick_app(-1))
+        down_btn = QPushButton("Move Down")
+        down_btn.clicked.connect(lambda: self._move_quick_app(1))
+        remove_btn = QPushButton("Remove")
+        remove_btn.clicked.connect(self._remove_quick_app)
+        order_row.addWidget(up_btn)
+        order_row.addWidget(down_btn)
+        order_row.addStretch()
+        order_row.addWidget(remove_btn)
+        layout.addLayout(order_row)
+
+        self._tabs.addTab(tab, "Quick Launch")
+
     def _build_privacy_history_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -225,6 +346,94 @@ class SettingsDialog(QDialog):
             self._hotkey_status.setText(str(exc))
             self._hotkey_status.setStyleSheet("color: #d9534f;")
 
+    def _validate_apps_hotkey_label(self, text: str) -> None:
+        try:
+            parse_hotkey(text)
+            self._apps_hotkey_status.setText("Valid hotkey")
+            self._apps_hotkey_status.setStyleSheet("color: #2e9e5b;")
+        except ValueError as exc:
+            self._apps_hotkey_status.setText(str(exc))
+            self._apps_hotkey_status.setStyleSheet("color: #d9534f;")
+
+    def _refresh_quick_apps_list(self, select_row: int = -1) -> None:
+        self._apps_list.clear()
+        for idx, app in enumerate(self._quick_apps):
+            row = QListWidgetItem(f"{idx + 1}. {app.name}  —  {app.target}")
+            if not app.target.lower().startswith(("http://", "https://")):
+                icon = self._icon_provider.icon(QFileInfo(app.target))
+                if not icon.isNull():
+                    row.setIcon(icon)
+            self._apps_list.addItem(row)
+        if 0 <= select_row < self._apps_list.count():
+            self._apps_list.setCurrentRow(select_row)
+
+    def _add_installed_app(self) -> None:
+        apps = self._discover_apps_fn() if self._discover_apps_fn is not None else []
+        if not apps:
+            QMessageBox.information(
+                self,
+                "No Apps Found",
+                "No Start Menu shortcuts were found automatically. Use 'Add File / Folder...' instead.",
+            )
+            return
+        picker = _InstalledAppsPickerDialog(apps, self)
+        if picker.exec() == QDialog.DialogCode.Accepted and picker.selected_app is not None:
+            self._quick_apps.append(picker.selected_app)
+            self._refresh_quick_apps_list(len(self._quick_apps) - 1)
+
+    def _add_app_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Application or Shortcut",
+            "",
+            "Apps & Shortcuts (*.exe *.lnk *.bat *.cmd);;All Files (*)",
+        )
+        if not path:
+            return
+        default_name = Path(path).stem
+        name, ok = QInputDialog.getText(self, "App Label", "Display name on wheel:", text=default_name)
+        if not ok or not name.strip():
+            return
+        self._quick_apps.append(QuickApp(name=name.strip(), target=path))
+        self._refresh_quick_apps_list(len(self._quick_apps) - 1)
+
+    def _add_app_url(self) -> None:
+        url, ok = QInputDialog.getText(
+            self,
+            "Add Website / URL",
+            "URL (e.g. https://github.com):",
+        )
+        if not ok or not url.strip():
+            return
+        clean_url = url.strip()
+        if "://" not in clean_url:
+            clean_url = "https://" + clean_url
+        name, ok2 = QInputDialog.getText(self, "Shortcut Label", "Display name on wheel:")
+        if not ok2 or not name.strip():
+            return
+        self._quick_apps.append(QuickApp(name=name.strip(), target=clean_url))
+        self._refresh_quick_apps_list(len(self._quick_apps) - 1)
+
+    def _move_quick_app(self, delta: int) -> None:
+        row = self._apps_list.currentRow()
+        if row < 0:
+            return
+        new_row = row + delta
+        if not (0 <= new_row < len(self._quick_apps)):
+            return
+        self._quick_apps[row], self._quick_apps[new_row] = (
+            self._quick_apps[new_row],
+            self._quick_apps[row],
+        )
+        self._refresh_quick_apps_list(new_row)
+
+    def _remove_quick_app(self) -> None:
+        row = self._apps_list.currentRow()
+        if not (0 <= row < len(self._quick_apps)):
+            return
+        self._quick_apps.pop(row)
+        self._refresh_quick_apps_list(min(row, len(self._quick_apps) - 1))
+
     def _reset_ignored_apps(self) -> None:
         self._ignored_edit.setPlainText("\n".join(DEFAULT_IGNORED_APPS))
 
@@ -251,6 +460,13 @@ class SettingsDialog(QDialog):
         self._restore_clip_check.setChecked(s.restore_clipboard)
         self._ctrl_select_copy_check.setChecked(s.ctrl_select_copy_enabled)
         self._ctrl_select_drag_spin.setValue(s.ctrl_select_min_drag_px)
+
+        apps_trig_idx = self._apps_trigger_combo.findData(s.apps_trigger_mode)
+        self._apps_trigger_combo.setCurrentIndex(max(0, apps_trig_idx))
+        self._apps_hotkey_edit.setText(s.apps_hotkey)
+        self._validate_apps_hotkey_label(s.apps_hotkey)
+        self._quick_apps = s.get_quick_apps()
+        self._refresh_quick_apps_list()
 
         self._paused_check.setChecked(s.paused)
         self._encrypt_check.setChecked(s.encrypt_db)
@@ -319,6 +535,18 @@ class SettingsDialog(QDialog):
             self._tabs.setCurrentIndex(1)
             return None
 
+        apps_hotkey_text = self._apps_hotkey_edit.text().strip()
+        try:
+            parse_hotkey(apps_hotkey_text)
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Invalid Quick Launch Hotkey",
+                f"Quick Launch hotkey is invalid: {exc}",
+            )
+            self._tabs.setCurrentIndex(2)
+            return None
+
         cur = self._get_settings()
         ignored = [
             ln.strip().lower()
@@ -338,6 +566,9 @@ class SettingsDialog(QDialog):
             trigger_mode=str(self._trigger_combo.currentData()),
             hold_threshold_ms=self._hold_ms_spin.value(),
             hotkey=hotkey_text,
+            apps_trigger_mode=str(self._apps_trigger_combo.currentData()),
+            apps_hotkey=apps_hotkey_text,
+            quick_apps=[app.to_dict() for app in self._quick_apps],
             ctrl_select_copy_enabled=self._ctrl_select_copy_check.isChecked(),
             ctrl_select_min_drag_px=self._ctrl_select_drag_spin.value(),
             auto_paste=self._auto_paste_check.isChecked(),

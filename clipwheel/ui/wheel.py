@@ -8,6 +8,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QFileInfo,
     QPoint,
     QPointF,
     QRectF,
@@ -35,7 +36,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PIL import Image, ImageFilter
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QFileIconProvider, QWidget
 
 from clipwheel.config import Settings
 from clipwheel.models import ClipItem, ClipType
@@ -71,6 +72,7 @@ class _WheelPalette:
     badge_text_bg: QColor
     badge_html_bg: QColor
     badge_img_bg: QColor
+    badge_app_bg: QColor
 
 
 DARK_PALETTE = _WheelPalette(
@@ -95,6 +97,7 @@ DARK_PALETTE = _WheelPalette(
     badge_text_bg=QColor(62, 136, 235, 205),
     badge_html_bg=QColor(152, 104, 240, 205),
     badge_img_bg=QColor(46, 186, 142, 205),
+    badge_app_bg=QColor(235, 142, 42, 215),
 )
 
 LIGHT_PALETTE = _WheelPalette(
@@ -119,6 +122,7 @@ LIGHT_PALETTE = _WheelPalette(
     badge_text_bg=QColor(46, 114, 224, 215),
     badge_html_bg=QColor(134, 82, 220, 215),
     badge_img_bg=QColor(30, 158, 114, 215),
+    badge_app_bg=QColor(218, 126, 22, 220),
 )
 
 
@@ -126,6 +130,8 @@ class RadialWheelWidget(QWidget):
     """Non-activating fullscreen overlay displaying a liquid-glass radial clipboard wheel."""
 
     item_selected = Signal(object)  # ClipItem
+    app_launched = Signal(object)  # ClipItem (ClipType.APP)
+    mode_toggle_requested = Signal()
     cancelled = Signal()
     pin_toggled = Signal(int)  # item_id
 
@@ -151,6 +157,7 @@ class RadialWheelWidget(QWidget):
         self.setMouseTracking(True)
 
         self._items: list[ClipItem] = []
+        self._mode: str = "clipboard"  # "clipboard" | "apps"
         self._page: int = 0
         self._hovered_index: int = -1
         self._hold_mode: bool = True
@@ -158,6 +165,8 @@ class RadialWheelWidget(QWidget):
         self._cursor_local = QPointF(400.0, 300.0)
         self._anim_progress: float = 1.0
         self._thumb_cache: dict[int, QPixmap] = {}
+        self._app_icon_cache: dict[str, QPixmap] = {}
+        self._icon_provider = QFileIconProvider()
         self._hover_growth: list[float] = []
         self._no_activate_applied = False
         self._blurred_bg: Optional[QPixmap] = None
@@ -176,6 +185,10 @@ class RadialWheelWidget(QWidget):
     @property
     def is_open(self) -> bool:
         return self.isVisible()
+
+    @property
+    def current_mode(self) -> str:
+        return self._mode
 
     @property
     def current_page(self) -> int:
@@ -227,10 +240,33 @@ class RadialWheelWidget(QWidget):
             return pix
         return None
 
-    def open_at_cursor(self, items: list[ClipItem], hold_mode: bool = True) -> None:
+    def _get_app_icon_pixmap(self, item: ClipItem) -> Optional[QPixmap]:
+        target = item.app_target.strip()
+        if not target:
+            return None
+        if target in self._app_icon_cache:
+            return self._app_icon_cache[target]
+        if target.lower().startswith(("http://", "https://")):
+            return None
+        icon = self._icon_provider.icon(QFileInfo(target))
+        if icon.isNull():
+            return None
+        pix = icon.pixmap(64, 64)
+        if not pix.isNull():
+            self._app_icon_cache[target] = pix
+            return pix
+        return None
+
+    def open_at_cursor(
+        self,
+        items: list[ClipItem],
+        hold_mode: bool = True,
+        mode: str = "clipboard",
+    ) -> None:
         """Show the wheel centered at the current mouse cursor without stealing focus."""
         settings = self._get_settings()
         self._items = list(items)
+        self._mode = mode if mode in ("clipboard", "apps") else "clipboard"
         self._page = 0
         self._hovered_index = -1
         self._hold_mode = hold_mode
@@ -287,6 +323,17 @@ class RadialWheelWidget(QWidget):
         if not self._no_activate_applied and self._set_no_activate_fn is not None:
             self._set_no_activate_fn(int(self.winId()))
             self._no_activate_applied = True
+        self.update()
+
+    def switch_mode(self, mode: str, items: list[ClipItem]) -> None:
+        """Switch between 'clipboard' and 'apps' mode while wheel stays open."""
+        if not self.isVisible():
+            return
+        self._mode = mode if mode in ("clipboard", "apps") else "clipboard"
+        self._items = list(items)
+        self._page = 0
+        self._hover_growth = [0.0] * self._get_settings().wheel_slices
+        self._recompute_hover()
         self.update()
 
     def refresh_items(self, items: list[ClipItem]) -> None:
@@ -431,7 +478,10 @@ class RadialWheelWidget(QWidget):
             selected = page_items[self._hovered_index]
         self.close_wheel()
         if selected is not None:
-            self.item_selected.emit(selected)
+            if selected.clip_type == ClipType.APP:
+                self.app_launched.emit(selected)
+            else:
+                self.item_selected.emit(selected)
         else:
             self.cancelled.emit()
         return selected
@@ -464,8 +514,10 @@ class RadialWheelWidget(QWidget):
             page_items = self._current_page_items()
             if 0 <= self._hovered_index < len(page_items):
                 item = page_items[self._hovered_index]
-                if item.id is not None:
+                if item.clip_type != ClipType.APP and item.id is not None:
                     self.pin_toggled.emit(item.id)
+            else:
+                self.mode_toggle_requested.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -730,10 +782,44 @@ class RadialWheelWidget(QWidget):
                     )
                 return
 
-        # Text / HTML slice
-        badge_pos = QPointF(sx - (8 if item.pinned else 0), sy - 20.0)
+        if item.clip_type == ClipType.APP:
+            icon_pix = self._get_app_icon_pixmap(item)
+            if icon_pix is not None and not icon_pix.isNull():
+                icon_side = min(36.0, band_thickness * 0.38)
+                icon_rect = QRectF(
+                    sx - icon_side * 0.5,
+                    sy - icon_side * 0.5 - 12.0,
+                    icon_side,
+                    icon_side,
+                )
+                painter.drawPixmap(icon_rect.toRect(), icon_pix)
+                font = QFont("Segoe UI", 8 if not is_hovered else 9)
+                font.setWeight(QFont.Weight.DemiBold if is_hovered else QFont.Weight.Medium)
+                painter.setFont(font)
+                name_rect = QRectF(sx - box_w * 0.5, sy + icon_side * 0.5 - 8.0, box_w, 22.0)
+                self._draw_crisp_text(
+                    painter,
+                    name_rect,
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                    item.short_label,
+                    pal.text_primary,
+                    pal.text_shadow,
+                )
+                self._draw_type_badge(
+                    painter,
+                    QPointF(sx, sy + icon_side * 0.5 + 16.0),
+                    item,
+                    pal,
+                )
+                return
+
+        # Text / HTML (or URL quick-launch without .exe icon) slice
+        badge_pos = QPointF(
+            sx - (8 if (item.pinned and item.clip_type != ClipType.APP) else 0),
+            sy - 20.0,
+        )
         self._draw_type_badge(painter, badge_pos, item, pal)
-        if item.pinned:
+        if item.pinned and item.clip_type != ClipType.APP:
             self._draw_pin_dot(painter, QPointF(sx + 16, sy - 20.0), pal.pin_color)
 
         font = QFont("Segoe UI", 9 if is_hovered else 8)
@@ -771,6 +857,9 @@ class RadialWheelWidget(QWidget):
         if item.clip_type == ClipType.IMAGE:
             bg = pal.badge_img_bg
             tag = "IMG"
+        elif item.clip_type == ClipType.APP:
+            bg = pal.badge_app_bg
+            tag = "APP"
         elif item.clip_type == ClipType.HTML:
             bg = pal.badge_html_bg
             tag = "HTML"
@@ -851,7 +940,29 @@ class RadialWheelWidget(QWidget):
 
         if 0 <= self._hovered_index < len(page_items):
             item = page_items[self._hovered_index]
-            if item.clip_type == ClipType.IMAGE:
+            if item.clip_type == ClipType.APP:
+                icon_pix = self._get_app_icon_pixmap(item)
+                if icon_pix is not None and not icon_pix.isNull():
+                    icon_s = min(46.0, hub_r * 0.62)
+                    painter.drawPixmap(
+                        QRectF(-icon_s * 0.5, -hub_r * 0.52, icon_s, icon_s).toRect(),
+                        icon_pix,
+                    )
+                    name_font = QFont("Segoe UI", 9)
+                    name_font.setBold(True)
+                    painter.setFont(name_font)
+                    self._draw_crisp_text(
+                        painter,
+                        QRectF(-hub_r * 0.8, hub_r * 0.08, hub_r * 1.6, 26),
+                        Qt.AlignmentFlag.AlignCenter,
+                        item.short_label,
+                        pal.text_primary,
+                        pal.text_shadow,
+                    )
+                else:
+                    self._paint_hub_text(painter, hub_r, item, pal)
+                action_txt = "Release to launch" if self._hold_mode else "Click to launch"
+            elif item.clip_type == ClipType.IMAGE:
                 pix = self._get_pixmap(item)
                 if pix is not None and not pix.isNull():
                     max_img = hub_r * 0.96
@@ -878,13 +989,14 @@ class RadialWheelWidget(QWidget):
                     )
                 else:
                     self._paint_hub_text(painter, hub_r, item, pal)
+                action_txt = "Release to paste" if self._hold_mode else "Click to paste"
             else:
                 self._paint_hub_text(painter, hub_r, item, pal)
+                action_txt = "Release to paste" if self._hold_mode else "Click to paste"
 
             hint_font = QFont("Segoe UI", 7)
             painter.setFont(hint_font)
             painter.setPen(pal.accent)
-            action_txt = "Release to paste" if self._hold_mode else "Click to paste"
             painter.drawText(
                 QRectF(-hub_r * 0.75, hub_r * 0.54, hub_r * 1.5, 18),
                 Qt.AlignmentFlag.AlignCenter,
@@ -896,10 +1008,15 @@ class RadialWheelWidget(QWidget):
         title_font = QFont("Segoe UI", 10)
         title_font.setBold(True)
         painter.setFont(title_font)
-        title_text = "ClipWheel" if self._items else "History Empty"
+        if self._mode == "apps":
+            title_text = "Quick Launch" if self._items else "No Apps Added"
+            switch_hint = "Space: Clipboard • Esc: cancel"
+        else:
+            title_text = "ClipWheel" if self._items else "History Empty"
+            switch_hint = "Space: Apps • Esc: cancel"
         self._draw_crisp_text(
             painter,
-            QRectF(-hub_r * 0.8, -28, hub_r * 1.6, 22),
+            QRectF(-hub_r * 0.8, -32, hub_r * 1.6, 22),
             Qt.AlignmentFlag.AlignCenter,
             title_text,
             pal.text_primary,
@@ -908,14 +1025,18 @@ class RadialWheelWidget(QWidget):
 
         sub_font = QFont("Segoe UI", 8)
         painter.setFont(sub_font)
-        sub = (
-            f"{len(self._items)} items • {page_label}\nScroll/Tab: page • Esc: cancel"
-            if self._items
-            else "Copy text or images first"
-        )
+        if self._items:
+            unit_lbl = "apps" if self._mode == "apps" else "items"
+            sub = f"{len(self._items)} {unit_lbl} • {page_label}\nScroll/Tab: page\n{switch_hint}"
+        else:
+            sub = (
+                "Add apps in Settings -> Quick Launch\nSpace: Clipboard"
+                if self._mode == "apps"
+                else "Copy text or images first\nSpace: Apps"
+            )
         self._draw_crisp_text(
             painter,
-            QRectF(-hub_r * 0.82, -2, hub_r * 1.64, 42),
+            QRectF(-hub_r * 0.84, -6, hub_r * 1.68, 52),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
             sub,
             pal.text_secondary,
@@ -932,9 +1053,12 @@ class RadialWheelWidget(QWidget):
         header_font = QFont("Segoe UI", 7)
         header_font.setBold(True)
         painter.setFont(header_font)
-        kind = "RICH TEXT" if item.clip_type == ClipType.HTML else "TEXT"
-        if item.pinned:
-            kind = "PINNED • " + kind
+        if item.clip_type == ClipType.APP:
+            kind = "QUICK LAUNCH"
+        else:
+            kind = "RICH TEXT" if item.clip_type == ClipType.HTML else "TEXT"
+            if item.pinned:
+                kind = "PINNED • " + kind
         self._draw_crisp_text(
             painter,
             QRectF(-hub_r * 0.75, -hub_r * 0.62, hub_r * 1.5, 18),

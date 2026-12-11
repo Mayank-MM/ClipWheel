@@ -6,7 +6,10 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
+import shutil
 from typing import Any
+
+from clipwheel.models import QuickApp
 
 
 DEFAULT_IGNORED_APPS: list[str] = [
@@ -33,6 +36,25 @@ def default_data_dir() -> Path:
     return Path.home() / ".clipwheel"
 
 
+def default_quick_apps() -> list[dict[str, str]]:
+    """Return starter quick-launch apps verified on this machine."""
+    candidates = [
+        ("Notepad", "notepad.exe"),
+        ("Calculator", "calc.exe"),
+        ("Explorer", "explorer.exe"),
+        ("Terminal", "wt.exe"),
+        ("PowerShell", "powershell.exe"),
+    ]
+    apps: list[dict[str, str]] = []
+    for name, exe in candidates:
+        resolved = shutil.which(exe)
+        if resolved:
+            apps.append({"name": name, "target": resolved, "args": "", "working_dir": ""})
+        if len(apps) >= 4:
+            break
+    return apps
+
+
 @dataclass
 class Settings:
     """Persistent application settings."""
@@ -49,6 +71,9 @@ class Settings:
     trigger_mode: str = "middle_hold"  # "middle_hold" | "hotkey" | "both"
     hold_threshold_ms: int = 200
     hotkey: str = "ctrl+alt+v"
+    apps_trigger_mode: str = "hotkey"  # "hotkey" | "x1_hold" | "both"
+    apps_hotkey: str = "ctrl+alt+a"
+    quick_apps: list[dict[str, str]] = field(default_factory=default_quick_apps)
     ctrl_select_copy_enabled: bool = True
     ctrl_select_min_drag_px: int = 6
     auto_paste: bool = True
@@ -73,7 +98,20 @@ class Settings:
             self.theme = "dark"
         if self.trigger_mode not in ("middle_hold", "hotkey", "both"):
             self.trigger_mode = "middle_hold"
+        if self.apps_trigger_mode not in ("hotkey", "x1_hold", "both"):
+            self.apps_trigger_mode = "hotkey"
+        cleaned_apps: list[dict[str, str]] = []
+        for raw in self.quick_apps:
+            if isinstance(raw, dict) and str(raw.get("target", "")).strip():
+                cleaned_apps.append(QuickApp.from_dict(raw).to_dict())
+        self.quick_apps = cleaned_apps
         self.ignored_apps = [app.strip().lower() for app in self.ignored_apps if app.strip()]
+
+    def get_quick_apps(self) -> list[QuickApp]:
+        return [QuickApp.from_dict(item) for item in self.quick_apps if item.get("target")]
+
+    def set_quick_apps(self, apps: list[QuickApp]) -> None:
+        self.quick_apps = [app.to_dict() for app in apps if app.target.strip()]
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "Settings":

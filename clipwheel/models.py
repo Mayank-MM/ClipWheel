@@ -4,16 +4,57 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 import time
-from typing import Optional
+from typing import Any, Optional
 
 
 class ClipType(str, Enum):
-    """Supported clipboard payload types."""
+    """Supported clipboard and quick-launch payload types."""
 
     TEXT = "text"
     HTML = "html"
     IMAGE = "image"
+    APP = "app"
+
+
+@dataclass(slots=True)
+class QuickApp:
+    """Represents a user-configured Quick Launch application, folder, or URL."""
+
+    name: str
+    target: str
+    args: str = ""
+    working_dir: str = ""
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "QuickApp":
+        return cls(
+            name=str(raw.get("name", "")).strip() or Path(str(raw.get("target", ""))).stem or "App",
+            target=str(raw.get("target", "")).strip(),
+            args=str(raw.get("args", "")).strip(),
+            working_dir=str(raw.get("working_dir", "")).strip(),
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "name": self.name,
+            "target": self.target,
+            "args": self.args,
+            "working_dir": self.working_dir,
+        }
+
+    def to_clip_item(self, index: int = 0) -> "ClipItem":
+        return ClipItem(
+            id=-(index + 1),
+            clip_type=ClipType.APP,
+            content_hash=f"app:{index}:{self.target}",
+            text_content=self.name,
+            app_target=self.target,
+            app_args=self.args,
+            app_workdir=self.working_dir,
+            pinned=True,
+        )
 
 
 @dataclass(slots=True)
@@ -29,6 +70,9 @@ class ClipItem:
     image_width: int = 0
     image_height: int = 0
     source_app: str = ""
+    app_target: str = ""
+    app_args: str = ""
+    app_workdir: str = ""
     pinned: bool = False
     created_at: float = field(default_factory=time.time)
     last_used_at: float = field(default_factory=time.time)
@@ -42,6 +86,9 @@ class ClipItem:
             if self.image_width and self.image_height:
                 return f"{self.image_width}×{self.image_height}"
             return "Image"
+        if self.clip_type == ClipType.APP:
+            label = (self.text_content or Path(self.app_target).stem or "App").strip()
+            return label if len(label) <= 22 else label[:21] + "…"
         raw = (self.text_content or "").replace("\r\n", " ").replace("\n", " ").replace("\t", " ")
         collapsed = " ".join(raw.split())
         if not collapsed:
@@ -59,6 +106,12 @@ class ClipItem:
             size_str = f" • {kb} KB" if kb else ""
             src = f"\nfrom {self.source_app}" if self.source_app else ""
             return f"{dims}{size_str}{src}"
+        if self.clip_type == ClipType.APP:
+            name = (self.text_content or Path(self.app_target).stem or "App").strip()
+            target = self.app_target
+            if len(target) > 46:
+                target = "…" + target[-45:]
+            return f"{name}\n{target}" if target else name
         raw = (self.text_content or "").strip()
         if not raw:
             return "(whitespace)"

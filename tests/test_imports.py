@@ -9,6 +9,7 @@ def test_all_modules_import_cleanly() -> None:
     modules = [
         "clipwheel",
         "clipwheel.config",
+        "clipwheel.installer_utils",
         "clipwheel.models",
         "clipwheel.paster",
         "clipwheel.platform",

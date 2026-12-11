@@ -132,3 +132,15 @@ class PlatformBackend(ABC):
     def set_window_click_through(self, win_id: int) -> None:
         """Configure native window flags so mouse hit-testing passes straight through."""
         return None
+
+    def send_x1_click(self, x: int, y: int, extra_info: int = 0) -> bool:
+        """Synthesize a mouse Back (X1) click at (x, y)."""
+        return False
+
+    def launch_target(self, target: str, args: str = "", working_dir: str = "") -> bool:
+        """Launch an application, shortcut, folder, or URL."""
+        return False
+
+    def discover_installed_apps(self) -> list[tuple[str, str]]:
+        """Return list of (display_name, target_path) for installed apps."""
+        return []

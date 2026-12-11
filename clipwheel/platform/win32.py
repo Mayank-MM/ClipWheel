@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes
 import io
 import os
+from pathlib import Path
 import struct
 import threading
 import time
@@ -48,6 +49,9 @@ INPUT_KEYBOARD = 1
 
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_XDOWN = 0x0080
+MOUSEEVENTF_XUP = 0x0100
+XBUTTON1_DATA = 0x0001
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 
@@ -732,8 +736,15 @@ class WindowsPlatformBackend(PlatformBackend):
         sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
         return sent == len(inputs)
 
-    def send_middle_click(self, x: int, y: int, extra_info: int = SYNTHETIC_INPUT_TAG) -> bool:
-        # Move/click at current or given virtual-screen coordinates.
+    def _send_mouse_click(
+        self,
+        x: int,
+        y: int,
+        down_flag: int,
+        up_flag: int,
+        mouse_data: int = 0,
+        extra_info: int = SYNTHETIC_INPUT_TAG,
+    ) -> bool:
         vx = win32api.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN)
         vy = win32api.GetSystemMetrics(win32con.SM_YVIRTUALSCREEN)
         vw = max(1, win32api.GetSystemMetrics(win32con.SM_CXVIRTUALSCREEN))
@@ -746,8 +757,8 @@ class WindowsPlatformBackend(PlatformBackend):
             mi=MOUSEINPUT(
                 dx=nx,
                 dy=ny,
-                mouseData=0,
-                dwFlags=MOUSEEVENTF_MIDDLEDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                mouseData=mouse_data,
+                dwFlags=down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time=0,
                 dwExtraInfo=extra_info,
             ),
@@ -757,8 +768,8 @@ class WindowsPlatformBackend(PlatformBackend):
             mi=MOUSEINPUT(
                 dx=nx,
                 dy=ny,
-                mouseData=0,
-                dwFlags=MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                mouseData=mouse_data,
+                dwFlags=up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time=0,
                 dwExtraInfo=extra_info,
             ),
@@ -766,6 +777,25 @@ class WindowsPlatformBackend(PlatformBackend):
         arr = (INPUT * 2)(down, up)
         sent = user32.SendInput(2, arr, ctypes.sizeof(INPUT))
         return sent == 2
+
+    def send_middle_click(self, x: int, y: int, extra_info: int = SYNTHETIC_INPUT_TAG) -> bool:
+        return self._send_mouse_click(
+            x,
+            y,
+            MOUSEEVENTF_MIDDLEDOWN,
+            MOUSEEVENTF_MIDDLEUP,
+            extra_info=extra_info,
+        )
+
+    def send_x1_click(self, x: int, y: int, extra_info: int = SYNTHETIC_INPUT_TAG) -> bool:
+        return self._send_mouse_click(
+            x,
+            y,
+            MOUSEEVENTF_XDOWN,
+            MOUSEEVENTF_XUP,
+            mouse_data=XBUTTON1_DATA,
+            extra_info=extra_info,
+        )
 
     def get_cursor_pos(self) -> tuple[int, int]:
         pt = win32api.GetCursorPos()
@@ -916,3 +946,45 @@ class WindowsPlatformBackend(PlatformBackend):
             return False
         except OSError:
             return False
+
+    def launch_target(self, target: str, args: str = "", working_dir: str = "") -> bool:
+        target = target.strip()
+        if not target:
+            return False
+        try:
+            win32api.ShellExecute(
+                0,
+                "open",
+                target,
+                args.strip() or None,
+                working_dir.strip() or None,
+                win32con.SW_SHOWNORMAL,
+            )
+            return True
+        except Exception:
+            if not args.strip():
+                try:
+                    os.startfile(target)
+                    return True
+                except Exception:
+                    return False
+            return False
+
+    def discover_installed_apps(self) -> list[tuple[str, str]]:
+        skip_tokens = ("uninstall", "remove ", "readme", "release notes", "manual", "license", "help")
+        roots = [
+            Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        ]
+        found: dict[str, tuple[str, str]] = {}
+        for root in roots:
+            if not str(root) or not root.exists():
+                continue
+            for lnk in root.rglob("*.lnk"):
+                stem = lnk.stem.strip()
+                low = stem.lower()
+                if not stem or any(tok in low for tok in skip_tokens):
+                    continue
+                if low not in found:
+                    found[low] = (stem, str(lnk))
+        return sorted(found.values(), key=lambda pair: pair[0].lower())
