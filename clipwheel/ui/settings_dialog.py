@@ -49,7 +49,7 @@ class SettingsDialog(QDialog):
         self._storage = storage
 
         self.setWindowTitle("ClipWheel Settings")
-        self.setMinimumSize(500, 440)
+        self.setMinimumSize(560, 450)
 
         root = QVBoxLayout(self)
         self._tabs = QTabWidget(self)
@@ -123,7 +123,7 @@ class SettingsDialog(QDialog):
         self._boot_check = QCheckBox("Start ClipWheel automatically when Windows starts")
         form.addRow("", self._boot_check)
 
-        self._tabs.addTab(tab, "Wheel & Appearance")
+        self._tabs.addTab(tab, "Wheel && Appearance")
 
     def _build_triggers_tab(self) -> None:
         tab = QWidget()
@@ -157,7 +157,18 @@ class SettingsDialog(QDialog):
         )
         form.addRow("", self._restore_clip_check)
 
-        self._tabs.addTab(tab, "Triggers & Paste")
+        self._ctrl_select_copy_check = QCheckBox(
+            "Hold Ctrl and drag-select text to auto-copy"
+        )
+        form.addRow("", self._ctrl_select_copy_check)
+
+        self._ctrl_select_drag_spin = QSpinBox()
+        self._ctrl_select_drag_spin.setRange(3, 40)
+        self._ctrl_select_drag_spin.setSingleStep(1)
+        self._ctrl_select_drag_spin.setSuffix(" px")
+        form.addRow("Minimum selection drag distance:", self._ctrl_select_drag_spin)
+
+        self._tabs.addTab(tab, "Triggers && Paste")
 
     def _build_privacy_history_tab(self) -> None:
         tab = QWidget()
@@ -203,7 +214,7 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(self._clear_all_btn)
         layout.addLayout(btn_row)
 
-        self._tabs.addTab(tab, "Privacy & History")
+        self._tabs.addTab(tab, "Privacy && History")
 
     def _validate_hotkey_label(self, text: str) -> None:
         try:
@@ -238,6 +249,8 @@ class SettingsDialog(QDialog):
         self._validate_hotkey_label(s.hotkey)
         self._auto_paste_check.setChecked(s.auto_paste)
         self._restore_clip_check.setChecked(s.restore_clipboard)
+        self._ctrl_select_copy_check.setChecked(s.ctrl_select_copy_enabled)
+        self._ctrl_select_drag_spin.setValue(s.ctrl_select_min_drag_px)
 
         self._paused_check.setChecked(s.paused)
         self._encrypt_check.setChecked(s.encrypt_db)
@@ -325,6 +338,8 @@ class SettingsDialog(QDialog):
             trigger_mode=str(self._trigger_combo.currentData()),
             hold_threshold_ms=self._hold_ms_spin.value(),
             hotkey=hotkey_text,
+            ctrl_select_copy_enabled=self._ctrl_select_copy_check.isChecked(),
+            ctrl_select_min_drag_px=self._ctrl_select_drag_spin.value(),
             auto_paste=self._auto_paste_check.isChecked(),
             restore_clipboard=self._restore_clip_check.isChecked(),
             paused=self._paused_check.isChecked(),

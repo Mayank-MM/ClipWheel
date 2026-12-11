@@ -85,6 +85,10 @@ class PlatformBackend(ABC):
     def send_paste_shortcut(self) -> bool:
         """Synthesize OS paste keystroke (Ctrl+V on Windows)."""
 
+    def send_copy_shortcut(self) -> bool:
+        """Synthesize OS copy keystroke (Ctrl+C on Windows)."""
+        return False
+
     @abstractmethod
     def send_middle_click(self, x: int, y: int, extra_info: int = 0) -> bool:
         """Synthesize a normal middle mouse click at (x, y)."""
@@ -124,3 +128,7 @@ class PlatformBackend(ABC):
     @abstractmethod
     def is_start_on_boot(self, app_name: str) -> bool:
         """Check whether the app is configured to run on OS login."""
+
+    def set_window_click_through(self, win_id: int) -> None:
+        """Configure native window flags so mouse hit-testing passes straight through."""
+        return None

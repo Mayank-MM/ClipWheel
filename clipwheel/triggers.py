@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from enum import Enum, auto
+import math
 import threading
 from typing import Callable, Optional
 
@@ -16,9 +17,13 @@ from clipwheel.platform.win32 import SYNTHETIC_INPUT_TAG
 
 
 WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_RBUTTONDOWN = 0x0204
 WM_MBUTTONDOWN = 0x0207
 WM_MBUTTONUP = 0x0208
 WM_MOUSEWHEEL = 0x020A
+WM_XBUTTONDOWN = 0x020B
 
 WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
@@ -186,6 +191,130 @@ class MiddleHoldStateMachine:
             self._state = _HoldState.IDLE
 
 
+class _CtrlSelectState(Enum):
+    IDLE = auto()
+    CTRL_HELD = auto()
+    DRAGGING = auto()
+    FINISHING_DRAG = auto()
+    SUPPRESSED_COMBO = auto()
+
+
+class CtrlSelectCopyStateMachine:
+    """Testable state machine: hold Ctrl and drag-select text to auto-copy on mouse release."""
+
+    def __init__(
+        self,
+        is_enabled: Callable[[], bool],
+        is_blocked: Callable[[], bool],
+        get_min_drag_px: Callable[[], int],
+        on_selecting: Callable[[], None],
+        on_copy_selection: Callable[[], None],
+        on_cancelled: Callable[[], None],
+    ) -> None:
+        self._is_enabled = is_enabled
+        self._is_blocked = is_blocked
+        self._get_min_drag_px = get_min_drag_px
+        self._on_selecting = on_selecting
+        self._on_copy_selection = on_copy_selection
+        self._on_cancelled = on_cancelled
+
+        self._lock = threading.Lock()
+        self._state = _CtrlSelectState.IDLE
+        self._start_pos = (0, 0)
+        self._dragged = False
+
+    @property
+    def state(self) -> _CtrlSelectState:
+        with self._lock:
+            return self._state
+
+    def on_ctrl_down(self) -> None:
+        with self._lock:
+            if self._state != _CtrlSelectState.IDLE:
+                return
+            if not self._is_enabled() or self._is_blocked():
+                return
+            self._state = _CtrlSelectState.CTRL_HELD
+            self._dragged = False
+
+    def on_left_down(self, x: int, y: int) -> None:
+        with self._lock:
+            if self._state != _CtrlSelectState.CTRL_HELD:
+                return
+            if not self._is_enabled() or self._is_blocked():
+                self._state = _CtrlSelectState.IDLE
+                return
+            self._state = _CtrlSelectState.DRAGGING
+            self._start_pos = (x, y)
+            self._dragged = False
+
+    def on_mouse_move(self, x: int, y: int) -> None:
+        fire_selecting = False
+        with self._lock:
+            if self._state not in (_CtrlSelectState.DRAGGING, _CtrlSelectState.FINISHING_DRAG):
+                return
+            if not self._dragged:
+                dist = math.hypot(x - self._start_pos[0], y - self._start_pos[1])
+                if dist >= max(3, self._get_min_drag_px()):
+                    self._dragged = True
+                    fire_selecting = True
+        if fire_selecting:
+            self._on_selecting()
+
+    def on_left_up(self, x: int, y: int) -> None:
+        fire_copy = False
+        fire_cancel = False
+        with self._lock:
+            if self._state == _CtrlSelectState.DRAGGING:
+                dist = math.hypot(x - self._start_pos[0], y - self._start_pos[1])
+                dragged = self._dragged or (dist >= max(3, self._get_min_drag_px()))
+                self._dragged = False
+                self._state = _CtrlSelectState.CTRL_HELD
+                if dragged and self._is_enabled() and not self._is_blocked():
+                    fire_copy = True
+            elif self._state == _CtrlSelectState.FINISHING_DRAG:
+                dist = math.hypot(x - self._start_pos[0], y - self._start_pos[1])
+                dragged = self._dragged or (dist >= max(3, self._get_min_drag_px()))
+                self._dragged = False
+                self._state = _CtrlSelectState.IDLE
+                if dragged and self._is_enabled() and not self._is_blocked():
+                    fire_copy = True
+                else:
+                    fire_cancel = True
+        if fire_copy:
+            self._on_copy_selection()
+        elif fire_cancel:
+            self._on_cancelled()
+
+    def on_other_input(self) -> None:
+        cancel_badge = False
+        with self._lock:
+            if self._state != _CtrlSelectState.IDLE:
+                cancel_badge = self._dragged
+                self._dragged = False
+                if self._state != _CtrlSelectState.SUPPRESSED_COMBO:
+                    self._state = _CtrlSelectState.SUPPRESSED_COMBO
+        if cancel_badge:
+            self._on_cancelled()
+
+    def on_ctrl_up(self) -> None:
+        cancel_badge = False
+        with self._lock:
+            if self._state == _CtrlSelectState.DRAGGING and self._dragged:
+                self._state = _CtrlSelectState.FINISHING_DRAG
+                return
+            cancel_badge = self._dragged
+            self._dragged = False
+            self._state = _CtrlSelectState.IDLE
+        if cancel_badge:
+            self._on_cancelled()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._dragged = False
+            self._state = _CtrlSelectState.IDLE
+
+
 class TriggerManager(QObject):
     """Global mouse/keyboard listener emitting thread-safe Qt signals."""
 
@@ -194,6 +323,9 @@ class TriggerManager(QObject):
     cancel_wheel_requested = Signal()
     page_requested = Signal(int)  # +1 next, -1 prev
     cursor_moved = Signal(int, int)
+    ctrl_select_dragging = Signal()
+    ctrl_select_copy_requested = Signal()
+    ctrl_select_cancelled = Signal()
 
     def __init__(
         self,
@@ -209,6 +341,7 @@ class TriggerManager(QObject):
         self._mouse_listener: Optional[mouse.Listener] = None
         self._key_listener: Optional[keyboard.Listener] = None
         self._pressed_mods: set[str] = set()
+        self._ctrl_vks_down: set[int] = set()
         self._hotkey_mods: frozenset[str] = frozenset({"ctrl", "alt"})
         self._hotkey_vk: int = ord("V")
         self.reload_hotkey()
@@ -218,6 +351,14 @@ class TriggerManager(QObject):
             on_confirm_wheel=lambda: self.confirm_wheel_requested.emit(),
             on_replay_click=self._replay_middle_click_async,
             get_hold_ms=lambda: self._get_settings().hold_threshold_ms,
+        )
+        self._select_sm = CtrlSelectCopyStateMachine(
+            is_enabled=lambda: self._get_settings().ctrl_select_copy_enabled and not self._get_settings().paused,
+            is_blocked=self._is_wheel_open,
+            get_min_drag_px=lambda: self._get_settings().ctrl_select_min_drag_px,
+            on_selecting=lambda: self.ctrl_select_dragging.emit(),
+            on_copy_selection=lambda: self.ctrl_select_copy_requested.emit(),
+            on_cancelled=lambda: self.ctrl_select_cancelled.emit(),
         )
 
     def reload_hotkey(self) -> None:
@@ -245,6 +386,7 @@ class TriggerManager(QObject):
 
     def stop(self) -> None:
         self._hold_sm.stop()
+        self._select_sm.stop()
         if self._mouse_listener is not None:
             try:
                 self._mouse_listener.stop()
@@ -271,8 +413,11 @@ class TriggerManager(QObject):
         t.start()
 
     def _on_mouse_move(self, x: int, y: int) -> None:
+        ix, iy = int(x), int(y)
         if self._is_wheel_open():
-            self.cursor_moved.emit(int(x), int(y))
+            self.cursor_moved.emit(ix, iy)
+        else:
+            self._select_sm.on_mouse_move(ix, iy)
 
     def _mouse_event_filter(self, msg: int, data: object) -> bool:
         settings = self._get_settings()
@@ -282,6 +427,23 @@ class TriggerManager(QObject):
         extra = getattr(data, "dwExtraInfo", 0) or 0
         if int(extra) == SYNTHETIC_INPUT_TAG:
             return True
+
+        if msg == WM_LBUTTONDOWN:
+            pt = getattr(data, "pt", None)
+            x = int(pt.x) if pt is not None else 0
+            y = int(pt.y) if pt is not None else 0
+            self._select_sm.on_left_down(x, y)
+            return True
+
+        if msg == WM_LBUTTONUP:
+            pt = getattr(data, "pt", None)
+            x = int(pt.x) if pt is not None else 0
+            y = int(pt.y) if pt is not None else 0
+            self._select_sm.on_left_up(x, y)
+            return True
+
+        if msg in (WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN):
+            self._select_sm.on_other_input()
 
         if msg == WM_MBUTTONDOWN:
             if not middle_enabled:
@@ -328,11 +490,28 @@ class TriggerManager(QObject):
 
         mod_name = MODIFIER_VKS.get(vk)
         if mod_name is not None:
-            if is_down:
-                self._pressed_mods.add(mod_name)
-            elif is_up:
-                self._pressed_mods.discard(mod_name)
+            if mod_name == "ctrl":
+                if is_down:
+                    was_empty = len(self._ctrl_vks_down) == 0
+                    self._ctrl_vks_down.add(vk)
+                    self._pressed_mods.add("ctrl")
+                    if was_empty and self._pressed_mods == {"ctrl"}:
+                        self._select_sm.on_ctrl_down()
+                elif is_up:
+                    self._ctrl_vks_down.discard(vk)
+                    if not self._ctrl_vks_down:
+                        self._pressed_mods.discard("ctrl")
+                        self._select_sm.on_ctrl_up()
+            else:
+                if is_down:
+                    self._pressed_mods.add(mod_name)
+                    self._select_sm.on_other_input()
+                elif is_up:
+                    self._pressed_mods.discard(mod_name)
             return True
+
+        if is_down:
+            self._select_sm.on_other_input()
 
         wheel_open = self._is_wheel_open()
         if wheel_open and is_down:

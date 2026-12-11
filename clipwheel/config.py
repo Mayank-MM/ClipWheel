@@ -49,6 +49,8 @@ class Settings:
     trigger_mode: str = "middle_hold"  # "middle_hold" | "hotkey" | "both"
     hold_threshold_ms: int = 200
     hotkey: str = "ctrl+alt+v"
+    ctrl_select_copy_enabled: bool = True
+    ctrl_select_min_drag_px: int = 6
     auto_paste: bool = True
     restore_clipboard: bool = True
     paused: bool = False
@@ -66,6 +68,7 @@ class Settings:
         self.glass_opacity = max(15, min(90, int(self.glass_opacity)))
         self.animation_duration_ms = max(40, min(150, int(self.animation_duration_ms)))
         self.hold_threshold_ms = max(100, min(600, int(self.hold_threshold_ms)))
+        self.ctrl_select_min_drag_px = max(3, min(40, int(self.ctrl_select_min_drag_px)))
         if self.theme not in ("dark", "light"):
             self.theme = "dark"
         if self.trigger_mode not in ("middle_hold", "hotkey", "both"):

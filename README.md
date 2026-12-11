@@ -2,6 +2,16 @@
 
 A local-first Windows desktop clipboard history tool with a liquid-glass radial wheel picker.
 
+## Screenshots
+
+| Dark Theme (Liquid Glass) | Light Theme (Liquid Glass) |
+| :---: | :---: |
+| ![ClipWheel Dark Theme](docs/wheel-dark.png) | ![ClipWheel Light Theme](docs/wheel-light.png) |
+
+<p align="center">
+  <img src="docs/settings.png" alt="ClipWheel Settings Dialog" width="520" />
+</p>
+
 ## 1. Project Structure
 
 ```text
@@ -25,6 +35,7 @@ Copypaste/
 │       ├── __init__.py
 │       ├── wheel_math.py           # Pure polar geometry, dead-zone detection, monitor clamping, paging math
 │       ├── wheel.py                # Non-activating PySide6 radial wheel overlay with animations & dark/light themes
+│       ├── hover_badge.py          # Click-through floating pill confirming Ctrl+select auto-copy
 │       ├── settings_dialog.py      # Tabbed Settings & Pin/History manager dialog
 │       └── tray.py                 # System tray icon, pause/restore toggles, pin menu, clear history actions
 └── tests/
@@ -102,6 +113,7 @@ pytest -v
 ### Radial Wheel & Triggers
 - [ ] Quick middle-click (`< 200 ms`) on a browser link opens a new tab normally; quick middle-click on a page toggles autoscroll normally.
 - [ ] Hold middle mouse button (`>= 200 ms`) -> wheel fades/scales in smoothly (`< 150 ms`) centered on the cursor without triggering autoscroll or opening links.
+- [ ] Hold `Ctrl` and drag-select text with the mouse -> automatically copies selection on mouse release (`Ctrl+Click` without drag remains unaffected).
 - [ ] Move mouse in any direction -> corresponding slice grows and center hub shows full preview.
 - [ ] Release middle button in the center dead zone, or press `Esc` -> closes without pasting.
 - [ ] Scroll mouse wheel or press `Tab` while wheel is open -> pages through items beyond 8 without scrolling the app underneath.

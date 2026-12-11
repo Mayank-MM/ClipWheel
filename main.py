@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
 import sys
+import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
@@ -17,6 +19,7 @@ from clipwheel.paster import PasteCoordinator
 from clipwheel.platform import get_platform_backend
 from clipwheel.storage import ClipboardStorage
 from clipwheel.triggers import TriggerManager
+from clipwheel.ui.hover_badge import HoverCopyBadge
 from clipwheel.ui.settings_dialog import SettingsDialog
 from clipwheel.ui.tray import ClipWheelTray
 from clipwheel.ui.wheel import RadialWheelWidget
@@ -51,6 +54,8 @@ class _NoticeBridge(QObject):
 
     notify = Signal(str)
     captured = Signal()
+    selection_copied = Signal(str)
+    selection_cancelled = Signal()
 
 
 class ClipWheelApp:
@@ -85,6 +90,15 @@ class ClipWheelApp:
             get_settings=self._get_settings,
             load_thumbnail_bytes=self._storage.load_thumbnail_bytes,
             set_no_activate_fn=self._platform.set_window_no_activate,
+        )
+
+        self._copy_badge = HoverCopyBadge(
+            get_settings=self._get_settings,
+            set_click_through_fn=self._platform.set_window_click_through,
+        )
+        self._select_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="ClipWheelCtrlSelect",
         )
 
         self._paster = PasteCoordinator(
@@ -123,6 +137,8 @@ class ClipWheelApp:
             )
         )
         self._notices.captured.connect(self._on_item_captured)
+        self._notices.selection_copied.connect(self._on_selection_copied_ui)
+        self._notices.selection_cancelled.connect(self._copy_badge.hide_if_armed)
 
         # Triggers -> Wheel
         self._triggers.open_wheel_requested.connect(self._open_wheel)
@@ -130,6 +146,11 @@ class ClipWheelApp:
         self._triggers.cancel_wheel_requested.connect(self._wheel.cancel_wheel)
         self._triggers.page_requested.connect(self._on_page_requested)
         self._triggers.cursor_moved.connect(self._wheel.update_cursor_global)
+
+        # Triggers -> Ctrl+drag-select auto-copy
+        self._triggers.ctrl_select_dragging.connect(self._copy_badge.show_armed)
+        self._triggers.ctrl_select_copy_requested.connect(self._on_ctrl_select_copy_requested)
+        self._triggers.ctrl_select_cancelled.connect(self._copy_badge.hide_if_armed)
 
         # Wheel -> Paste / Pin
         self._wheel.item_selected.connect(self._on_item_selected)
@@ -140,6 +161,7 @@ class ClipWheelApp:
         self._tray.show_wheel_triggered.connect(lambda: self._open_wheel(False))
         self._tray.open_settings_triggered.connect(self._open_settings)
         self._tray.toggle_pause_triggered.connect(self._on_toggle_pause)
+        self._tray.toggle_ctrl_select_copy_triggered.connect(self._on_toggle_ctrl_select_copy)
         self._tray.toggle_restore_triggered.connect(self._on_toggle_restore)
         self._tray.clear_history_triggered.connect(self._on_clear_history)
         self._tray.toggle_pin_triggered.connect(self._on_pin_toggled)
@@ -162,12 +184,53 @@ class ClipWheelApp:
         )
 
     def shutdown(self) -> None:
+        self._copy_badge.hide()
         self._wheel.close_wheel()
         self._triggers.stop()
         self._watcher.stop()
+        self._select_executor.shutdown(wait=False)
         self._tray.hide()
         self._storage.close()
         self._qt_app.quit()
+
+    def _on_ctrl_select_copy_requested(self) -> None:
+        self._select_executor.submit(self._perform_ctrl_select_copy)
+
+    def _perform_ctrl_select_copy(self) -> None:
+        settings = self._get_settings()
+        if settings.paused or not settings.ctrl_select_copy_enabled:
+            self._notices.selection_cancelled.emit()
+            return
+
+        fg = self._platform.get_foreground_process_name().lower()
+        ignored = {app.strip().lower() for app in settings.ignored_apps if app.strip()}
+        if fg and fg in ignored:
+            self._notices.selection_cancelled.emit()
+            return
+
+        # Brief settle so target app commits drag selection on mouse release.
+        time.sleep(0.035)
+        seq_before = self._platform.get_clipboard_sequence_number()
+        if not self._platform.send_copy_shortcut():
+            self._notices.selection_cancelled.emit()
+            return
+
+        for _ in range(8):
+            time.sleep(0.025)
+            if self._platform.get_clipboard_sequence_number() != seq_before:
+                item = self._watcher.poll_once()
+                if item is not None:
+                    label = item.text_content or item.short_label
+                    self._notices.selection_copied.emit(label)
+                else:
+                    self._notices.selection_cancelled.emit()
+                return
+
+        self._notices.selection_cancelled.emit()
+
+    def _on_selection_copied_ui(self, text: str) -> None:
+        self._copy_badge.show_copied(text)
+        self._on_item_captured()
 
     def _on_item_captured(self) -> None:
         if self._settings_dialog is not None and self._settings_dialog.isVisible():
@@ -200,6 +263,11 @@ class ClipWheelApp:
 
     def _on_toggle_pause(self, paused: bool) -> None:
         self._config.settings.paused = paused
+        self._config.save()
+        self._tray.sync_from_settings()
+
+    def _on_toggle_ctrl_select_copy(self, enabled: bool) -> None:
+        self._config.settings.ctrl_select_copy_enabled = enabled
         self._config.save()
         self._tray.sync_from_settings()
 

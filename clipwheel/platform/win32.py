@@ -55,6 +55,7 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_EXTENDEDKEY = 0x0001
 
 GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TOOLWINDOW = 0x00000080
 
@@ -700,6 +701,37 @@ class WindowsPlatformBackend(PlatformBackend):
         sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
         return sent == len(inputs)
 
+    def send_copy_shortcut(self) -> bool:
+        inputs: list[INPUT] = []
+        for mod_vk in (
+            win32con.VK_MENU,
+            win32con.VK_LMENU,
+            win32con.VK_RMENU,
+            win32con.VK_SHIFT,
+            win32con.VK_LSHIFT,
+            win32con.VK_RSHIFT,
+            win32con.VK_LWIN,
+            win32con.VK_RWIN,
+        ):
+            if user32.GetAsyncKeyState(mod_vk) & 0x8000:
+                inputs.append(self._keyboard_input(mod_vk, key_up=True))
+
+        ctrl_physically_down = bool(
+            (user32.GetAsyncKeyState(win32con.VK_CONTROL) & 0x8000)
+            or (user32.GetAsyncKeyState(win32con.VK_LCONTROL) & 0x8000)
+            or (user32.GetAsyncKeyState(win32con.VK_RCONTROL) & 0x8000)
+        )
+        if not ctrl_physically_down:
+            inputs.append(self._keyboard_input(win32con.VK_CONTROL, key_up=False))
+        inputs.append(self._keyboard_input(ord("C"), key_up=False))
+        inputs.append(self._keyboard_input(ord("C"), key_up=True))
+        if not ctrl_physically_down:
+            inputs.append(self._keyboard_input(win32con.VK_CONTROL, key_up=True))
+
+        arr = (INPUT * len(inputs))(*inputs)
+        sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        return sent == len(inputs)
+
     def send_middle_click(self, x: int, y: int, extra_info: int = SYNTHETIC_INPUT_TAG) -> bool:
         # Move/click at current or given virtual-screen coordinates.
         vx = win32api.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN)
@@ -783,6 +815,20 @@ class WindowsPlatformBackend(PlatformBackend):
                     GWL_EXSTYLE,
                     style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 )
+        except Exception:
+            pass
+
+    def set_window_click_through(self, win_id: int) -> None:
+        if not win_id:
+            return
+        try:
+            extra = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT
+            if hasattr(user32, "SetWindowLongPtrW"):
+                style = user32.GetWindowLongPtrW(win_id, GWL_EXSTYLE)
+                user32.SetWindowLongPtrW(win_id, GWL_EXSTYLE, style | extra)
+            else:
+                style = win32gui.GetWindowLong(win_id, GWL_EXSTYLE)
+                win32gui.SetWindowLong(win_id, GWL_EXSTYLE, style | extra)
         except Exception:
             pass
 

@@ -19,6 +19,7 @@ def test_all_modules_import_cleanly() -> None:
         "clipwheel.watcher",
         "clipwheel.ui.wheel_math",
         "clipwheel.ui.wheel",
+        "clipwheel.ui.hover_badge",
         "clipwheel.ui.settings_dialog",
         "clipwheel.ui.tray",
         "main",

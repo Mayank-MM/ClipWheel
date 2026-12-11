@@ -731,15 +731,15 @@ class RadialWheelWidget(QWidget):
                 return
 
         # Text / HTML slice
-        badge_pos = QPointF(sx - (8 if item.pinned else 0), sy - 18.0)
+        badge_pos = QPointF(sx - (8 if item.pinned else 0), sy - 20.0)
         self._draw_type_badge(painter, badge_pos, item, pal)
         if item.pinned:
-            self._draw_pin_dot(painter, QPointF(sx + 16, sy - 18.0), pal.pin_color)
+            self._draw_pin_dot(painter, QPointF(sx + 16, sy - 20.0), pal.pin_color)
 
         font = QFont("Segoe UI", 9 if is_hovered else 8)
         font.setWeight(QFont.Weight.DemiBold if is_hovered else QFont.Weight.Normal)
         painter.setFont(font)
-        text_rect = QRectF(sx - box_w * 0.5, sy - 6.0, box_w, 44.0)
+        text_rect = QRectF(sx - box_w * 0.5, sy - 8.0, box_w, 48.0)
         label = item.short_label
         flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
         self._draw_crisp_text(painter, text_rect, flags, label, pal.text_primary, pal.text_shadow)

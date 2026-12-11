@@ -58,6 +58,7 @@ class ClipWheelTray(QSystemTrayIcon):
     show_wheel_triggered = Signal()
     open_settings_triggered = Signal()
     toggle_pause_triggered = Signal(bool)
+    toggle_ctrl_select_copy_triggered = Signal(bool)
     toggle_restore_triggered = Signal(bool)
     clear_history_triggered = Signal(bool)  # keep_pinned
     toggle_pin_triggered = Signal(int)
@@ -80,6 +81,12 @@ class ClipWheelTray(QSystemTrayIcon):
         self._pause_action = QAction("Pause Capture", self._menu)
         self._pause_action.setCheckable(True)
         self._pause_action.triggered.connect(self.toggle_pause_triggered.emit)
+
+        self._ctrl_select_copy_action = QAction("Ctrl+Select Auto-Copy", self._menu)
+        self._ctrl_select_copy_action.setCheckable(True)
+        self._ctrl_select_copy_action.triggered.connect(
+            self.toggle_ctrl_select_copy_triggered.emit
+        )
 
         self._restore_action = QAction("Restore Clipboard After Paste", self._menu)
         self._restore_action.setCheckable(True)
@@ -105,6 +112,7 @@ class ClipWheelTray(QSystemTrayIcon):
         self._menu.addAction(self._show_action)
         self._menu.addSeparator()
         self._menu.addAction(self._pause_action)
+        self._menu.addAction(self._ctrl_select_copy_action)
         self._menu.addAction(self._restore_action)
         self._menu.addMenu(self._pin_menu)
         self._menu.addSeparator()
@@ -121,6 +129,7 @@ class ClipWheelTray(QSystemTrayIcon):
     def sync_from_settings(self) -> None:
         s = self._get_settings()
         self._pause_action.setChecked(s.paused)
+        self._ctrl_select_copy_action.setChecked(s.ctrl_select_copy_enabled)
         self._restore_action.setChecked(s.restore_clipboard)
         self.setIcon(create_tray_icon(paused=s.paused))
         status = "Paused" if s.paused else "Active"
