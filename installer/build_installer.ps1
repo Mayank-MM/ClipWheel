@@ -26,8 +26,6 @@ try {
         "--exclude-module", "PySide6.QtQuick",
         "--exclude-module", "PySide6.QtQuickWidgets",
         "--exclude-module", "PySide6.QtQml",
-        "--exclude-module", "PySide6.QtMultimedia",
-        "--exclude-module", "PySide6.QtMultimediaWidgets",
         "--exclude-module", "PySide6.Qt3DCore",
         "--exclude-module", "PySide6.Qt3DRender",
         "--exclude-module", "PySide6.QtCharts",
@@ -35,15 +33,20 @@ try {
         "--exclude-module", "PySide6.QtSensors",
         "--exclude-module", "PySide6.QtSerialPort",
         "--exclude-module", "PySide6.QtSql",
-        "--exclude-module", "PySide6.QtNetwork",
         "--exclude-module", "PySide6.QtOpenGL",
         "--exclude-module", "PySide6.QtOpenGLWidgets"
+    )
+    $InstallerOnlyExcludes = @(
+        "--exclude-module", "PySide6.QtMultimedia",
+        "--exclude-module", "PySide6.QtMultimediaWidgets",
+        "--exclude-module", "PySide6.QtNetwork"
     )
 
     Write-Host "[3/4] Building dist\ClipWheel.exe..."
     & $Py -m PyInstaller --noconfirm --clean --onefile --windowed `
         --name ClipWheel `
         --icon "assets\clipwheel.ico" `
+        --hidden-import PySide6.QtMultimedia `
         --hidden-import pynput.keyboard._win32 `
         --hidden-import pynput.mouse._win32 `
         --hidden-import win32timezone `
@@ -61,6 +64,7 @@ try {
         --add-data "assets\clipwheel.png;assets" `
         --hidden-import win32com.client `
         @CommonExcludes `
+        @InstallerOnlyExcludes `
         "installer\setup_gui.py"
     if ($LASTEXITCODE -ne 0) { throw "Building ClipWheel-Setup.exe failed." }
 

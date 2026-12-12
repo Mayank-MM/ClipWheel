@@ -144,3 +144,11 @@ class PlatformBackend(ABC):
     def discover_installed_apps(self) -> list[tuple[str, str]]:
         """Return list of (display_name, target_path) for installed apps."""
         return []
+
+    def set_window_exclude_from_capture(self, win_id: int) -> bool:
+        """Exclude a native overlay window from screen captures/screenshots when supported."""
+        return False
+
+    def open_folder(self, path: str) -> bool:
+        """Open a folder in the OS file manager."""
+        return False

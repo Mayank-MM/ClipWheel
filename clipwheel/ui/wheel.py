@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import time
 from typing import Callable, Optional
 
 from PySide6.QtCore import (
@@ -30,6 +31,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
     QRadialGradient,
     QScreen,
     QTextOption,
@@ -38,9 +40,12 @@ from PySide6.QtGui import (
 from PIL import Image, ImageFilter
 from PySide6.QtWidgets import QFileIconProvider, QWidget
 
+from clipwheel.capture import format_rec_duration
 from clipwheel.config import Settings
 from clipwheel.models import ClipItem, ClipType
 from clipwheel.ui.wheel_math import (
+    CAPTURE_ARCS,
+    capture_action_from_offset,
     clamp_wheel_center,
     slice_center_angle_cw,
     slice_index_from_offset,
@@ -73,6 +78,10 @@ class _WheelPalette:
     badge_html_bg: QColor
     badge_img_bg: QColor
     badge_app_bg: QColor
+    record_active_bg: QColor
+    record_active_hover: QColor
+    record_active_border: QColor
+    record_dot: QColor
 
 
 DARK_PALETTE = _WheelPalette(
@@ -98,6 +107,10 @@ DARK_PALETTE = _WheelPalette(
     badge_html_bg=QColor(152, 104, 240, 205),
     badge_img_bg=QColor(46, 186, 142, 205),
     badge_app_bg=QColor(235, 142, 42, 215),
+    record_active_bg=QColor(186, 36, 54, 148),
+    record_active_hover=QColor(225, 52, 72, 195),
+    record_active_border=QColor(255, 138, 150, 240),
+    record_dot=QColor(255, 78, 94),
 )
 
 LIGHT_PALETTE = _WheelPalette(
@@ -123,6 +136,10 @@ LIGHT_PALETTE = _WheelPalette(
     badge_html_bg=QColor(134, 82, 220, 215),
     badge_img_bg=QColor(30, 158, 114, 215),
     badge_app_bg=QColor(218, 126, 22, 220),
+    record_active_bg=QColor(220, 54, 72, 155),
+    record_active_hover=QColor(240, 68, 86, 205),
+    record_active_border=QColor(215, 36, 56, 235),
+    record_dot=QColor(228, 38, 58),
 )
 
 
@@ -131,6 +148,7 @@ class RadialWheelWidget(QWidget):
 
     item_selected = Signal(object)  # ClipItem
     app_launched = Signal(object)  # ClipItem (ClipType.APP)
+    capture_action_triggered = Signal(str)  # "screenshot" | "record"
     mode_toggle_requested = Signal()
     cancelled = Signal()
     pin_toggled = Signal(int)  # item_id
@@ -160,6 +178,7 @@ class RadialWheelWidget(QWidget):
         self._mode: str = "clipboard"  # "clipboard" | "apps"
         self._page: int = 0
         self._hovered_index: int = -1
+        self._hovered_capture: Optional[str] = None
         self._hold_mode: bool = True
         self._center = QPointF(400.0, 300.0)
         self._cursor_local = QPointF(400.0, 300.0)
@@ -168,6 +187,10 @@ class RadialWheelWidget(QWidget):
         self._app_icon_cache: dict[str, QPixmap] = {}
         self._icon_provider = QFileIconProvider()
         self._hover_growth: list[float] = []
+        self._capture_growth: dict[str, float] = {"screenshot": 0.0, "record": 0.0}
+        self._is_recording: bool = False
+        self._recording_started_monotonic: float = 0.0
+        self._active_screen: Optional[QScreen] = None
         self._no_activate_applied = False
         self._blurred_bg: Optional[QPixmap] = None
         self._blur_local_rect = QRectF()
@@ -181,6 +204,10 @@ class RadialWheelWidget(QWidget):
         self._hover_timer = QTimer(self)
         self._hover_timer.setInterval(16)
         self._hover_timer.timeout.connect(self._tick_hover_growth)
+
+        self._rec_timer = QTimer(self)
+        self._rec_timer.setInterval(500)
+        self._rec_timer.timeout.connect(self.update)
 
     @property
     def is_open(self) -> bool:
@@ -198,6 +225,31 @@ class RadialWheelWidget(QWidget):
     def hovered_index(self) -> int:
         return self._hovered_index
 
+    @property
+    def hovered_capture(self) -> Optional[str]:
+        return self._hovered_capture
+
+    @property
+    def active_screen(self) -> Optional[QScreen]:
+        return self._active_screen
+
+    def set_recording_state(self, is_recording: bool, started_monotonic: float = 0.0) -> None:
+        """Update whether desktop screen recording is currently active."""
+        self._is_recording = bool(is_recording)
+        self._recording_started_monotonic = started_monotonic if is_recording else 0.0
+        if self._is_recording and self.isVisible():
+            if not self._rec_timer.isActive():
+                self._rec_timer.start()
+        else:
+            self._rec_timer.stop()
+        if self.isVisible():
+            self.update()
+
+    def _recording_elapsed_sec(self) -> int:
+        if not self._is_recording or self._recording_started_monotonic <= 0:
+            return 0
+        return max(0, int(time.monotonic() - self._recording_started_monotonic))
+
     def _on_anim_value(self, value: object) -> None:
         self._anim_progress = float(value)
         self.update()
@@ -212,6 +264,15 @@ class RadialWheelWidget(QWidget):
                 changed = True
             elif cur != target:
                 self._hover_growth[i] = target
+                changed = True
+        for key in list(self._capture_growth.keys()):
+            target = 1.0 if key == self._hovered_capture else 0.0
+            cur = self._capture_growth[key]
+            if abs(cur - target) > 0.02:
+                self._capture_growth[key] = cur + (target - cur) * 0.32
+                changed = True
+            elif cur != target:
+                self._capture_growth[key] = target
                 changed = True
         if changed:
             self.update()
@@ -269,8 +330,10 @@ class RadialWheelWidget(QWidget):
         self._mode = mode if mode in ("clipboard", "apps") else "clipboard"
         self._page = 0
         self._hovered_index = -1
+        self._hovered_capture = None
         self._hold_mode = hold_mode
         self._hover_growth = [0.0] * settings.wheel_slices
+        self._capture_growth = {"screenshot": 0.0, "record": 0.0}
 
         # Prune stale cache entries not in current items
         active_ids = {it.id for it in self._items if it.id is not None}
@@ -280,11 +343,13 @@ class RadialWheelWidget(QWidget):
 
         cursor_pos = QCursor.pos()
         screen = QGuiApplication.screenAt(cursor_pos) or QGuiApplication.primaryScreen()
+        self._active_screen = screen
         geom = screen.geometry()
         self.setGeometry(geom)
 
         local_cursor = QPointF(cursor_pos.x() - geom.x(), cursor_pos.y() - geom.y())
-        outer_r = settings.wheel_size * 0.5 + 16.0
+        extra_outer = 62.0 if settings.capture_dock_enabled else 16.0
+        outer_r = settings.wheel_size * 0.5 + extra_outer
         cx, cy = clamp_wheel_center(
             local_cursor.x(),
             local_cursor.y(),
@@ -303,7 +368,7 @@ class RadialWheelWidget(QWidget):
                 screen_h=geom.height(),
                 cx=cx,
                 cy=cy,
-                pad=outer_r + 24.0,
+                pad=outer_r + 16.0,
                 blur_radius=settings.blur_radius,
             )
         else:
@@ -323,6 +388,8 @@ class RadialWheelWidget(QWidget):
         if not self._no_activate_applied and self._set_no_activate_fn is not None:
             self._set_no_activate_fn(int(self.winId()))
             self._no_activate_applied = True
+        if self._is_recording:
+            self._rec_timer.start()
         self.update()
 
     def switch_mode(self, mode: str, items: list[ClipItem]) -> None:
@@ -346,6 +413,8 @@ class RadialWheelWidget(QWidget):
     def close_wheel(self) -> None:
         self._open_anim.stop()
         self._hover_timer.stop()
+        self._rec_timer.stop()
+        self._hovered_capture = None
         self.hide()
         self._blurred_bg = None
 
@@ -435,14 +504,22 @@ class RadialWheelWidget(QWidget):
         dead_r = outer_r * 0.38
         dx = self._cursor_local.x() - self._center.x()
         dy = self._cursor_local.y() - self._center.y()
-        idx = slice_index_from_offset(dx, dy, settings.wheel_slices, dead_r)
 
-        page_items = self._current_page_items()
-        if idx >= len(page_items):
+        cap_action: Optional[str] = None
+        if settings.capture_dock_enabled:
+            cap_action = capture_action_from_offset(dx, dy, outer_r)
+
+        if cap_action is not None:
             idx = -1
+        else:
+            idx = slice_index_from_offset(dx, dy, settings.wheel_slices, dead_r)
+            page_items = self._current_page_items()
+            if idx >= len(page_items):
+                idx = -1
 
-        if idx != self._hovered_index:
+        if idx != self._hovered_index or cap_action != self._hovered_capture:
             self._hovered_index = idx
+            self._hovered_capture = cap_action
             if not self._hover_timer.isActive():
                 self._hover_timer.start()
             self.update()
@@ -469,8 +546,13 @@ class RadialWheelWidget(QWidget):
             self.update()
 
     def confirm_selection(self) -> Optional[ClipItem]:
-        """Select currently hovered slice, or cancel if in dead zone / empty."""
+        """Select currently hovered slice or capture arc, or cancel if in dead zone."""
         if not self.isVisible():
+            return None
+        if self._hovered_capture is not None:
+            action = self._hovered_capture
+            self.close_wheel()
+            self.capture_action_triggered.emit(action)
             return None
         page_items = self._current_page_items()
         selected: Optional[ClipItem] = None
@@ -512,6 +594,9 @@ class RadialWheelWidget(QWidget):
             self._cursor_local = event.position()
             self._recompute_hover()
             page_items = self._current_page_items()
+            if self._hovered_capture is not None:
+                event.accept()
+                return
             if 0 <= self._hovered_index < len(page_items):
                 item = page_items[self._hovered_index]
                 if item.clip_type != ClipType.APP and item.id is not None:
@@ -646,8 +731,166 @@ class RadialWheelWidget(QWidget):
                 is_hovered,
             )
 
+        # Small outer capture arcs (Screenshot & Screen Record toggle)
+        if settings.capture_dock_enabled:
+            self._paint_capture_dock(painter, outer_r, idle_alpha, hover_alpha, pal)
+
         # Center hub + directional indicator
         self._paint_center_hub(painter, hub_r, hub_alpha, page_items, pal, settings)
+        painter.restore()
+
+    def _paint_capture_dock(
+        self,
+        painter: QPainter,
+        outer_r: float,
+        idle_alpha: int,
+        hover_alpha: int,
+        pal: _WheelPalette,
+    ) -> None:
+        """Render two slim outer liquid-glass arcs above top slices for Screenshot & Record."""
+        dock_r_in_base = outer_r + 17.0
+        band_h = max(30.0, min(38.0, outer_r * 0.175))
+
+        for action_id, center_cw, span_cw in CAPTURE_ARCS:
+            is_hovered = self._hovered_capture == action_id
+            grow = self._capture_growth.get(action_id, 1.0 if is_hovered else 0.0)
+            r_in = dock_r_in_base - 1.5 * grow
+            r_out = dock_r_in_base + band_h + 5.5 * grow
+            start_cw = center_cw - span_cw * 0.5
+            path = self._build_sector_path(r_in, r_out, start_cw, span_cw)
+
+            rec_active = action_id == "record" and self._is_recording
+            if rec_active:
+                base_col = QColor(pal.record_active_bg)
+                hov_col = QColor(pal.record_active_hover)
+                tint = QRadialGradient(0, 0, r_out)
+                tint.setColorAt(0.25, base_col)
+                tint.setColorAt(1.0, hov_col if (is_hovered or grow > 0.05) else base_col)
+                self._paint_glass_surface(
+                    painter=painter,
+                    clip_path=path,
+                    tint=tint,
+                    pal=pal,
+                    r_out=r_out,
+                    lens_scale=1.05 + 0.02 * grow,
+                    sheen_strength=1.05,
+                )
+                border_col = QColor(pal.record_active_border)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(border_col, 1.5 + 0.9 * grow))
+            elif is_hovered or grow > 0.05:
+                base_col = QColor(pal.slice_idle)
+                base_col.setAlpha(idle_alpha)
+                hov_col = QColor(pal.slice_hover)
+                hov_col.setAlpha(hover_alpha)
+                tint = QRadialGradient(0, 0, r_out)
+                tint.setColorAt(0.25, base_col)
+                tint.setColorAt(1.0, hov_col)
+                self._paint_glass_surface(
+                    painter=painter,
+                    clip_path=path,
+                    tint=tint,
+                    pal=pal,
+                    r_out=r_out,
+                    lens_scale=1.05 + 0.02 * grow,
+                    sheen_strength=1.15,
+                )
+                border_col = QColor(pal.slice_hover_border)
+                border_col.setAlpha(int(120 + 130 * grow))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(border_col, 1.4 + 0.9 * grow))
+            else:
+                idle_col = QColor(pal.slice_idle)
+                idle_col.setAlpha(idle_alpha)
+                self._paint_glass_surface(
+                    painter=painter,
+                    clip_path=path,
+                    tint=idle_col,
+                    pal=pal,
+                    r_out=r_out,
+                    lens_scale=1.035,
+                    sheen_strength=0.9,
+                )
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(pal.slice_border, 1.0))
+
+            painter.drawPath(path)
+            self._paint_capture_arc_content(
+                painter=painter,
+                action_id=action_id,
+                center_cw=center_cw,
+                mid_r=(r_in + r_out) * 0.5,
+                span_cw=span_cw,
+                pal=pal,
+                is_hovered=is_hovered,
+            )
+
+    def _paint_capture_arc_content(
+        self,
+        painter: QPainter,
+        action_id: str,
+        center_cw: float,
+        mid_r: float,
+        span_cw: float,
+        pal: _WheelPalette,
+        is_hovered: bool,
+    ) -> None:
+        sx, sy = slice_point(0.0, 0.0, mid_r, center_cw)
+        if action_id == "screenshot":
+            label = "Screenshot"
+        elif self._is_recording:
+            label = f"Stop {format_rec_duration(self._recording_elapsed_sec())}"
+        else:
+            label = "Record"
+
+        font = QFont("Segoe UI", 8)
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        max_text_w = max(46, int(2.0 * mid_r * math.sin(math.radians(span_cw * 0.40))) - 26)
+        label_drawn = fm.elidedText(label, Qt.TextElideMode.ElideRight, max_text_w)
+        text_w = fm.horizontalAdvance(label_drawn)
+        icon_w = 14.0
+        gap = 5.0
+        total_w = icon_w + gap + text_w
+        icon_cx = -total_w * 0.5 + icon_w * 0.5
+        text_left = icon_cx + icon_w * 0.5 + gap
+
+        painter.save()
+        painter.translate(sx, sy)
+        painter.rotate(center_cw)
+
+        # Draw crisp vector icon at (icon_cx, 0)
+        fg = QColor(255, 255, 255) if (action_id == "record" and self._is_recording) else (pal.accent if is_hovered else pal.text_primary)
+        if action_id == "screenshot":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(fg, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawRoundedRect(QRectF(icon_cx - 6.0, -4.2, 12.0, 9.0), 1.8, 1.8)
+            painter.drawEllipse(QPointF(icon_cx, 0.3), 2.3, 2.3)
+            painter.setBrush(fg)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(QRectF(icon_cx - 2.6, -6.2, 5.2, 2.2), 0.8, 0.8)
+        elif self._is_recording:
+            painter.setPen(QPen(QColor(255, 255, 255, 210), 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(icon_cx, 0.0), 6.0, 6.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255))
+            painter.drawRoundedRect(QRectF(icon_cx - 2.7, -2.7, 5.4, 5.4), 1.0, 1.0)
+        else:
+            painter.setPen(QPen(fg, 1.3))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(icon_cx, 0.0), 5.8, 5.8)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(pal.record_dot)
+            painter.drawEllipse(QPointF(icon_cx, 0.0), 3.3, 3.3)
+
+        painter.setFont(font)
+        text_rect = QRectF(text_left, -10.0, text_w + 4.0, 20.0)
+        txt_fg = QColor(255, 255, 255) if (action_id == "record" and self._is_recording) else pal.text_primary
+        painter.setPen(pal.text_shadow)
+        painter.drawText(text_rect.translated(0.0, 1.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label_drawn)
+        painter.setPen(txt_fg)
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label_drawn)
         painter.restore()
 
     def _paint_glass_surface(
@@ -937,6 +1180,59 @@ class RadialWheelWidget(QWidget):
 
         pages = total_pages(len(self._items), settings.wheel_slices)
         page_label = f"Page {self._page + 1}/{pages}"
+
+        if self._hovered_capture is not None:
+            header_font = QFont("Segoe UI", 7)
+            header_font.setBold(True)
+            painter.setFont(header_font)
+            if self._hovered_capture == "screenshot":
+                hdr = "SCREENSHOT"
+                hdr_col = pal.accent
+                body = (
+                    "Full active screen grab\nCopies & saves PNG"
+                    if settings.screenshot_mode == "fullscreen"
+                    else "Drag to snip region\nClick/Enter: full screen"
+                )
+                hint = "Release to capture" if self._hold_mode else "Click to capture"
+            else:
+                if self._is_recording:
+                    hdr = f"RECORDING • {format_rec_duration(self._recording_elapsed_sec())}"
+                    hdr_col = pal.record_dot
+                    body = "Stop & save screen\nrecording as MP4"
+                    hint = "Release to stop" if self._hold_mode else "Click to stop"
+                else:
+                    hdr = "SCREEN RECORD"
+                    hdr_col = pal.accent
+                    body = "Toggle video capture\nSaves MP4 to Videos"
+                    hint = "Release to start" if self._hold_mode else "Click to start"
+
+            self._draw_crisp_text(
+                painter,
+                QRectF(-hub_r * 0.78, -hub_r * 0.62, hub_r * 1.56, 18),
+                Qt.AlignmentFlag.AlignCenter,
+                hdr,
+                hdr_col,
+                pal.text_shadow,
+            )
+            body_font = QFont("Segoe UI", 8)
+            painter.setFont(body_font)
+            self._draw_crisp_text(
+                painter,
+                QRectF(-hub_r * 0.78, -hub_r * 0.36, hub_r * 1.56, hub_r * 0.84),
+                Qt.AlignmentFlag.AlignCenter,
+                body,
+                pal.text_primary,
+                pal.text_shadow,
+            )
+            hint_font = QFont("Segoe UI", 7)
+            painter.setFont(hint_font)
+            painter.setPen(hdr_col)
+            painter.drawText(
+                QRectF(-hub_r * 0.75, hub_r * 0.54, hub_r * 1.5, 18),
+                Qt.AlignmentFlag.AlignCenter,
+                hint,
+            )
+            return
 
         if 0 <= self._hovered_index < len(page_items):
             item = page_items[self._hovered_index]

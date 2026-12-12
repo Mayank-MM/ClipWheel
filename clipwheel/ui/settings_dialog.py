@@ -235,6 +235,26 @@ class SettingsDialog(QDialog):
         self._ctrl_select_drag_spin.setSuffix(" px")
         form.addRow("Minimum selection drag distance:", self._ctrl_select_drag_spin)
 
+        self._capture_dock_check = QCheckBox(
+            "Show small Screenshot && Screen Record arcs outside wheel"
+        )
+        form.addRow("", self._capture_dock_check)
+
+        self._screenshot_mode_combo = QComboBox()
+        self._screenshot_mode_combo.addItem("Region Snip (click for Full Screen)", "region")
+        self._screenshot_mode_combo.addItem("Instant Full Screen", "fullscreen")
+        form.addRow("Screenshot mode:", self._screenshot_mode_combo)
+
+        self._save_captures_check = QCheckBox(
+            "Save screenshots as PNG files in Pictures\\ClipWheel"
+        )
+        form.addRow("", self._save_captures_check)
+
+        self._record_audio_check = QCheckBox(
+            "Include microphone audio in screen recordings"
+        )
+        form.addRow("", self._record_audio_check)
+
         self._tabs.addTab(tab, "Triggers && Paste")
 
     def _build_quick_launch_tab(self) -> None:
@@ -460,6 +480,11 @@ class SettingsDialog(QDialog):
         self._restore_clip_check.setChecked(s.restore_clipboard)
         self._ctrl_select_copy_check.setChecked(s.ctrl_select_copy_enabled)
         self._ctrl_select_drag_spin.setValue(s.ctrl_select_min_drag_px)
+        self._capture_dock_check.setChecked(s.capture_dock_enabled)
+        shot_idx = self._screenshot_mode_combo.findData(s.screenshot_mode)
+        self._screenshot_mode_combo.setCurrentIndex(max(0, shot_idx))
+        self._save_captures_check.setChecked(s.save_captures_to_disk)
+        self._record_audio_check.setChecked(s.record_audio)
 
         apps_trig_idx = self._apps_trigger_combo.findData(s.apps_trigger_mode)
         self._apps_trigger_combo.setCurrentIndex(max(0, apps_trig_idx))
@@ -571,6 +596,11 @@ class SettingsDialog(QDialog):
             quick_apps=[app.to_dict() for app in self._quick_apps],
             ctrl_select_copy_enabled=self._ctrl_select_copy_check.isChecked(),
             ctrl_select_min_drag_px=self._ctrl_select_drag_spin.value(),
+            capture_dock_enabled=self._capture_dock_check.isChecked(),
+            screenshot_mode=str(self._screenshot_mode_combo.currentData()),
+            save_captures_to_disk=self._save_captures_check.isChecked(),
+            capture_dir=cur.capture_dir,
+            record_audio=self._record_audio_check.isChecked(),
             auto_paste=self._auto_paste_check.isChecked(),
             restore_clipboard=self._restore_clip_check.isChecked(),
             paused=self._paused_check.isChecked(),

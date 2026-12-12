@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from clipwheel import __app_name__
+from clipwheel.capture import CaptureManager, resolve_capture_dir
 from clipwheel.config import ConfigManager, Settings
 from clipwheel.models import ClipItem
 from clipwheel.paster import PasteCoordinator
@@ -119,6 +120,12 @@ class ClipWheelApp:
             get_settings=self._get_settings,
             get_recent_items=lambda: self._storage.get_recent(limit=20),
         )
+        self._capture = CaptureManager(
+            platform=self._platform,
+            storage=self._storage,
+            watcher=self._watcher,
+            get_settings=self._get_settings,
+        )
         self._settings_dialog: SettingsDialog | None = None
         self._target_hwnd: int = 0
 
@@ -154,16 +161,25 @@ class ClipWheelApp:
         self._triggers.ctrl_select_copy_requested.connect(self._on_ctrl_select_copy_requested)
         self._triggers.ctrl_select_cancelled.connect(self._copy_badge.hide_if_armed)
 
-        # Wheel -> Paste / Launch / Pin
+        # Wheel -> Paste / Launch / Capture / Pin
         self._wheel.item_selected.connect(self._on_item_selected)
         self._wheel.app_launched.connect(self._on_app_launched)
+        self._wheel.capture_action_triggered.connect(self._on_capture_action)
         self._wheel.mode_toggle_requested.connect(self._toggle_wheel_mode)
         self._wheel.cancelled.connect(self._triggers.notify_wheel_cancelled)
         self._wheel.pin_toggled.connect(self._on_pin_toggled)
 
+        # Capture -> Wheel / Tray / History
+        self._capture.screenshot_saved.connect(self._on_screenshot_saved)
+        self._capture.recording_state_changed.connect(self._on_recording_state_changed)
+        self._capture.notice.connect(lambda msg: self._notices.notify.emit(msg))
+
         # Tray -> Actions
         self._tray.show_wheel_triggered.connect(lambda: self._open_wheel(False))
         self._tray.show_apps_wheel_triggered.connect(lambda: self._open_apps_wheel(False))
+        self._tray.capture_screenshot_triggered.connect(lambda: self._capture.request_screenshot())
+        self._tray.toggle_recording_triggered.connect(lambda: self._capture.toggle_recording())
+        self._tray.open_captures_folder_triggered.connect(self._open_captures_folder)
         self._tray.open_settings_triggered.connect(self._open_settings)
         self._tray.toggle_pause_triggered.connect(self._on_toggle_pause)
         self._tray.toggle_ctrl_select_copy_triggered.connect(self._on_toggle_ctrl_select_copy)
@@ -191,6 +207,7 @@ class ClipWheelApp:
     def shutdown(self) -> None:
         self._copy_badge.hide()
         self._wheel.close_wheel()
+        self._capture.shutdown()
         self._triggers.stop()
         self._watcher.stop()
         self._select_executor.shutdown(wait=False)
@@ -283,6 +300,30 @@ class ClipWheelApp:
         ok = self._platform.launch_target(item.app_target, item.app_args, item.app_workdir)
         if not ok:
             self._notices.notify.emit(f"Could not launch: {item.short_label}")
+
+    def _on_capture_action(self, action: str) -> None:
+        screen = self._wheel.active_screen
+        if action == "screenshot":
+            self._capture.request_screenshot(screen)
+        elif action == "record":
+            self._capture.toggle_recording(screen)
+
+    def _on_screenshot_saved(self, item: ClipItem, saved_path: str) -> None:
+        self._on_item_captured()
+        dims = f"{item.image_width}×{item.image_height}" if item.image_width > 0 else "Screenshot"
+        label = f"Screenshot {dims} copied & saved" if saved_path else f"Screenshot {dims} copied"
+        self._copy_badge.show_copied(label)
+
+    def _on_recording_state_changed(self, is_recording: bool, started_monotonic: float) -> None:
+        self._wheel.set_recording_state(is_recording, started_monotonic)
+        self._tray.set_recording_state(is_recording)
+
+    def _open_captures_folder(self) -> None:
+        kind = "recordings" if self._capture.is_recording else "screenshots"
+        folder = resolve_capture_dir(kind, self._config.settings.capture_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        if not self._platform.open_folder(str(folder)):
+            self._notices.notify.emit(f"Captures folder: {folder}")
 
     def _on_pin_toggled(self, item_id: int) -> None:
         self._storage.toggle_pin(item_id)

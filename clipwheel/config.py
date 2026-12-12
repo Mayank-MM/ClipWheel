@@ -76,6 +76,11 @@ class Settings:
     quick_apps: list[dict[str, str]] = field(default_factory=default_quick_apps)
     ctrl_select_copy_enabled: bool = True
     ctrl_select_min_drag_px: int = 6
+    capture_dock_enabled: bool = True
+    screenshot_mode: str = "region"  # "region" | "fullscreen"
+    save_captures_to_disk: bool = True
+    capture_dir: str = ""
+    record_audio: bool = False
     auto_paste: bool = True
     restore_clipboard: bool = True
     paused: bool = False
@@ -100,6 +105,9 @@ class Settings:
             self.trigger_mode = "middle_hold"
         if self.apps_trigger_mode not in ("hotkey", "x1_hold", "both"):
             self.apps_trigger_mode = "hotkey"
+        if self.screenshot_mode not in ("region", "fullscreen"):
+            self.screenshot_mode = "region"
+        self.capture_dir = str(self.capture_dir or "").strip()
         cleaned_apps: list[dict[str, str]] = []
         for raw in self.quick_apps:
             if isinstance(raw, dict) and str(raw.get("target", "")).strip():

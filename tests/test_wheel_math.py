@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from clipwheel.ui.wheel_math import (
+    capture_action_from_offset,
     clamp_wheel_center,
+    normalize_cw_delta,
     slice_index_from_offset,
+    slice_point,
     total_pages,
 )
 
@@ -40,3 +43,22 @@ def test_total_pages() -> None:
     assert total_pages(9, 8) == 2
     assert total_pages(16, 8) == 2
     assert total_pages(17, 8) == 3
+
+
+def test_capture_dock_hit_testing() -> None:
+    outer_r = 200.0
+    # Inside main wheel slices never triggers outer capture dock
+    assert capture_action_from_offset(0.0, -150.0, outer_r) is None
+    assert capture_action_from_offset(*slice_point(0, 0, outer_r, 43.0), outer_r) is None
+
+    # Pushing outside main wheel at top selects 'screenshot'
+    assert capture_action_from_offset(0.0, -(outer_r + 32.0), outer_r) == "screenshot"
+
+    # Pushing outside main wheel top-right (~43 deg) selects 'record'
+    rx, ry = slice_point(0.0, 0.0, outer_r + 32.0, 43.0)
+    assert capture_action_from_offset(rx, ry, outer_r) == "record"
+
+    # Pushing outside main wheel elsewhere (e.g. bottom or left) stays on main slices
+    assert capture_action_from_offset(0.0, outer_r + 45.0, outer_r) is None
+    assert capture_action_from_offset(-(outer_r + 45.0), 0.0, outer_r) is None
+    assert abs(normalize_cw_delta(355.0, 5.0) + 10.0) < 1e-6

@@ -988,3 +988,22 @@ class WindowsPlatformBackend(PlatformBackend):
                 if low not in found:
                     found[low] = (stem, str(lnk))
         return sorted(found.values(), key=lambda pair: pair[0].lower())
+
+    def set_window_exclude_from_capture(self, win_id: int) -> bool:
+        if not win_id:
+            return False
+        try:
+            # WDA_EXCLUDEFROMCAPTURE (0x11): invisible to capture APIs on Win10 2004+/11.
+            return bool(user32.SetWindowDisplayAffinity(win_id, 0x11))
+        except Exception:
+            return False
+
+    def open_folder(self, path: str) -> bool:
+        target = Path(path)
+        if not target.exists():
+            return False
+        try:
+            os.startfile(str(target))
+            return True
+        except Exception:
+            return False

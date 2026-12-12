@@ -8,6 +8,7 @@ import importlib
 def test_all_modules_import_cleanly() -> None:
     modules = [
         "clipwheel",
+        "clipwheel.capture",
         "clipwheel.config",
         "clipwheel.installer_utils",
         "clipwheel.models",

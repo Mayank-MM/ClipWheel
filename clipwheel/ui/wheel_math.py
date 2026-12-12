@@ -3,6 +3,37 @@
 from __future__ import annotations
 
 import math
+from typing import Optional
+
+
+CAPTURE_ARCS: tuple[tuple[str, float, float], ...] = (
+    ("screenshot", 0.0, 42.0),
+    ("record", 43.0, 36.0),
+)
+
+
+def normalize_cw_delta(angle_deg: float, center_deg: float) -> float:
+    """Return shortest signed angular distance in [-180, 180] degrees."""
+    return ((angle_deg - center_deg + 180.0) % 360.0) - 180.0
+
+
+def capture_action_from_offset(
+    dx: float,
+    dy: float,
+    outer_r: float,
+) -> Optional[str]:
+    """Return outer capture action ('screenshot' or 'record') if cursor reaches top outer arcs."""
+    if outer_r <= 0:
+        return None
+    dist = math.hypot(dx, dy)
+    if dist < outer_r + 14.0:
+        return None
+    angle_cw = (math.degrees(math.atan2(dx, -dy)) + 360.0) % 360.0
+    if abs(normalize_cw_delta(angle_cw, 0.0)) <= 22.5:
+        return "screenshot"
+    if abs(normalize_cw_delta(angle_cw, 43.0)) <= 20.5:
+        return "record"
+    return None
 
 
 def slice_index_from_offset(

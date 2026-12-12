@@ -1,10 +1,12 @@
 # ClipWheel
 
-ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel right around your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), scroll or press `Tab` to flip through older pages, press `Space` (or `Ctrl+Alt+A` / optional Mouse Back hold) to switch to a dedicated **Quick Launch** wheel for apps, folders, and URLs, and hold `Ctrl` while drag-selecting text to copy selections automatically without pressing `Ctrl+C`. It also supports pinning favorite items, ignoring password managers and Windows clipboard exclusion flags, optional DPAPI/Fernet encryption at rest, and dark/light themes—100% offline with zero network access.
+A local-first Windows desktop clipboard history tool with a liquid-glass radial wheel picker.
+
+ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel centered on your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), scroll or press `Tab` to paginate older items, or push just past the top perimeter onto two slim outer capture arcs to **Screenshot** (drag region snip or click for full screen, copied straight into clipboard history & saved as PNG) or toggle **Screen Recording** (saved as H.264 `.mp4` with a floating capture-excluded `REC` timer HUD). You can also press `Space` (or `Ctrl+Alt+A` / optional Mouse Back hold) for the **Quick Launch** wheel and hold `Ctrl` while drag-selecting text to copy automatically—100% offline with zero network access, password-manager exclusion, and optional Windows DPAPI/Fernet encryption at rest.
 
 ## Screenshots
 
-| Dark Theme (Liquid Glass) | Light Theme (Liquid Glass) |
+| Dark Theme (Wheel + Outer Capture Arcs) | Light Theme (Screenshot Hover & Active Recording) |
 | :---: | :---: |
 | ![ClipWheel Dark Theme](docs/wheel-dark.png) | ![ClipWheel Light Theme](docs/wheel-light.png) |
 
@@ -21,24 +23,25 @@ Copypaste/
 ├── README.md                       # Architecture, setup, PyInstaller packaging, and test checklist
 ├── clipwheel/
 │   ├── __init__.py                 # Package metadata (__app_name__, __version__)
+│   ├── capture.py                  # Screenshot snipping overlay, QScreenCapture H.264 MP4 recorder & REC HUD
 │   ├── config.py                   # Persistent Settings dataclass & JSON ConfigManager (%LOCALAPPDATA%\ClipWheel)
 │   ├── installer_utils.py          # Windows install, shortcuts, Add/Remove Programs registration & uninstall helpers
-│   ├── models.py                   # ClipItem, ClipType (text, html, image), preview label formatters
+│   ├── models.py                   # ClipItem, QuickApp, ClipType (text, html, image, app), preview label formatters
 │   ├── storage.py                  # Thread-safe SQLite + compressed PNG/thumbnail storage + optional DPAPI/Fernet encryption
 │   ├── watcher.py                  # Background clipboard monitor with privacy filters & self-write suppression
-│   ├── triggers.py                 # pynput global middle-button hold (200ms) + click replay + hotkey/Esc/Tab hooks
+│   ├── triggers.py                 # pynput global middle-button/X1 hold, click replay, Ctrl+select copy & hotkey hooks
 │   ├── paster.py                   # Non-stealing paste coordinator (Ctrl+V injection, clipboard restore, manual fallback)
 │   ├── platform/
 │   │   ├── __init__.py             # Platform backend factory (get_platform_backend)
 │   │   ├── base.py                 # Abstract PlatformBackend interface for easy OS swapping
-│   │   └── win32.py                # Windows 10/11 backend (clipboard formats, exclusion flags, SendInput, DPAPI, Run key)
+│   │   └── win32.py                # Windows 10/11 backend (clipboard formats, exclusion flags, SendInput, DPAPI, WDA)
 │   └── ui/
 │       ├── __init__.py
-│       ├── wheel_math.py           # Pure polar geometry, dead-zone detection, monitor clamping, paging math
-│       ├── wheel.py                # Non-activating PySide6 radial wheel overlay with animations & dark/light themes
-│       ├── hover_badge.py          # Click-through floating pill confirming Ctrl+select auto-copy
-│       ├── settings_dialog.py      # Tabbed Settings & Pin/History manager dialog
-│       └── tray.py                 # System tray icon, pause/restore toggles, pin menu, clear history actions
+│       ├── wheel_math.py           # Pure polar geometry, dead-zone & outer capture-arc hit-testing, clamping, paging
+│       ├── wheel.py                # Non-activating PySide6 radial wheel + Quick Launch + compact Screenshot/Record arcs
+│       ├── hover_badge.py          # Click-through floating pill confirming Ctrl+select & screenshot capture
+│       ├── settings_dialog.py      # Tabbed Settings (Wheel, Triggers/Capture, Quick Launch, Privacy/History)
+│       └── tray.py                 # System tray icon, capture/recording toggles, pin menu, clear history actions
 ├── assets/
 │   ├── clipwheel.ico               # Multi-resolution Windows icon
 │   └── clipwheel.png               # Brand icon asset
@@ -48,12 +51,13 @@ Copypaste/
 │   ├── make_icon.py                # Generates clipwheel.ico and clipwheel.png
 │   └── ClipWheel.iss               # Optional Inno Setup 6 installer script
 └── tests/
+    ├── test_capture.py             # Screenshot snip/save, outer capture-arc hit/render, HUD & capture settings tests
     ├── test_imports.py             # Module import verification
     ├── test_installer.py           # Windows install/shortcut/uninstall round-trip tests
     ├── test_quick_launch.py        # Quick Launch app config, wheel mode switching & launch signal tests
     ├── test_storage.py             # Deduplication, pinning, pruning, encryption migration
     ├── test_watcher.py             # Exclusion flags, ignored apps, pause & self-suppression
-    ├── test_wheel_math.py          # Clockwise slice math, dead zone, screen edge clamping, paging
+    ├── test_wheel_math.py          # Clockwise slice math, capture-arc hit-testing, edge clamping, paging
     ├── test_triggers.py            # Middle-click replay vs 200ms hold state machine, Esc absorb, hotkey parser
     ├── test_paster.py              # Paste + clipboard restore + manual-paste fallback
     └── test_win32_media.py         # Win32 DIB <-> PNG conversion & browser image+HTML precedence
@@ -106,7 +110,7 @@ pytest -v
 
    > *(Optional)* If you have Inno Setup 6 installed, you can also compile [installer/ClipWheel.iss](installer/ClipWheel.iss) after building `dist\ClipWheel.exe`.
    >
-   > Data is stored locally in `%LOCALAPPDATA%\ClipWheel\` (`settings.json`, `history.db`, `images\`, `thumbs\`, and `key.dpapi` if encryption at rest is enabled).
+   > Clipboard history and settings are stored locally in `%LOCALAPPDATA%\ClipWheel\` (`settings.json`, `history.db`, `images\`, `thumbs\`, and `key.dpapi` if encryption at rest is enabled). Screenshots are copied to the clipboard/wheel and saved to Windows **Pictures\ClipWheel** (including OneDrive Pictures if redirected), and screen recordings save as `.mp4` in **Videos\ClipWheel** (customizable via `"capture_dir"` in `settings.json`).
    >
    > If Windows Defender SmartScreen flags a newly built unsigned binary, choose **More info -> Run anyway** (or sign the `.exe` with a code-signing certificate for distribution).
 
@@ -121,9 +125,11 @@ pytest -v
 - [ ] Copy an exact duplicate item -> existing entry moves back to the top slice without creating a duplicate.
 - [ ] Copy >100 items -> unpinned history stays capped at 100 while pinned items remain preserved.
 
-### Radial Wheel & Triggers
+### Radial Wheel, Capture Arcs & Triggers
 - [ ] Quick middle-click (`< 200 ms`) on a browser link opens a new tab normally; quick middle-click on a page toggles autoscroll normally.
 - [ ] Hold middle mouse button (`>= 200 ms`) -> wheel fades/scales in smoothly (`< 150 ms`) centered on the cursor without triggering autoscroll or opening links.
+- [ ] Push cursor past the top edge of the wheel onto the **Screenshot** arc and release -> freezes screen for drag region snip (or single-click / Enter for full screen), copies to clipboard/wheel history, and saves PNG to **Pictures\ClipWheel**.
+- [ ] Push cursor past the top-right edge onto the **Record** arc and release -> toggles desktop H.264 `.mp4` recording (`Videos\ClipWheel`) with a capture-excluded floating `REC` HUD pill (`Stop` on the HUD or the wheel arc ends recording).
 - [ ] Press `Space` while the wheel is open (or press `Ctrl+Alt+A` / hold Mouse Back button if enabled) -> switches cleanly to the **Quick Launch** wheel and launches apps, folders, or URLs.
 - [ ] Hold `Ctrl` and drag-select text with the mouse -> automatically copies selection on mouse release (`Ctrl+Click` without drag remains unaffected).
 - [ ] Move mouse in any direction -> corresponding slice grows and center hub shows full preview.
