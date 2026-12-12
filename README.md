@@ -19,6 +19,7 @@ ClipWheel runs quietly in the Windows system tray and saves everything you copy�
 ```text
 Copypaste/
 ├── main.py                         # Application entry point, single-instance guard, wires all services
+├── LICENSE                           # MIT License
 ├── requirements.txt                # Python dependencies
 ├── README.md                       # Architecture, setup, PyInstaller packaging, and test checklist
 ├── clipwheel/
@@ -148,3 +149,9 @@ pytest -v
 - [ ] Toggle **Encrypt stored text & images at rest** -> `history.db` text/HTML fields become `CWENC1:...` ciphertext and media files become encrypted blobs using Windows DPAPI.
 - [ ] Enable **Start ClipWheel automatically when Windows starts** -> writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ClipWheel`.
 - [ ] Use **Clear Unpinned** vs **Clear All** -> pinned items survive unpinned clear; image files on disk are deleted when cleared.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
