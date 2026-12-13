@@ -35,6 +35,7 @@ WM_SYSKEYUP = 0x0105
 VK_TAB = 0x09
 VK_ESCAPE = 0x1B
 VK_SPACE = 0x20
+VK_DELETE = 0x2E
 VK_SHIFT = 0x10
 VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
@@ -328,6 +329,8 @@ class TriggerManager(QObject):
     toggle_mode_requested = Signal()
     page_requested = Signal(int)  # +1 next, -1 prev
     cursor_moved = Signal(int, int)
+    delete_slice_requested = Signal()
+    ctrl_held_changed = Signal(bool)
     ctrl_select_dragging = Signal()
     ctrl_select_copy_requested = Signal()
     ctrl_select_cancelled = Signal()
@@ -533,6 +536,7 @@ class TriggerManager(QObject):
         is_down = msg in (WM_KEYDOWN, WM_SYSKEYDOWN)
         is_up = msg in (WM_KEYUP, WM_SYSKEYUP)
 
+        wheel_open = self._is_wheel_open()
         mod_name = MODIFIER_VKS.get(vk)
         if mod_name is not None:
             if mod_name == "ctrl":
@@ -542,11 +546,15 @@ class TriggerManager(QObject):
                     self._pressed_mods.add("ctrl")
                     if was_empty and self._pressed_mods == {"ctrl"}:
                         self._select_sm.on_ctrl_down()
+                    if wheel_open:
+                        self.ctrl_held_changed.emit(True)
                 elif is_up:
                     self._ctrl_vks_down.discard(vk)
                     if not self._ctrl_vks_down:
                         self._pressed_mods.discard("ctrl")
                         self._select_sm.on_ctrl_up()
+                        if wheel_open:
+                            self.ctrl_held_changed.emit(False)
             else:
                 if is_down:
                     self._pressed_mods.add(mod_name)
@@ -558,12 +566,16 @@ class TriggerManager(QObject):
         if is_down:
             self._select_sm.on_other_input()
 
-        wheel_open = self._is_wheel_open()
         if wheel_open and is_down:
             if vk == VK_ESCAPE:
                 self._hold_sm.on_external_cancel()
                 self._x1_hold_sm.on_external_cancel()
                 self.cancel_wheel_requested.emit()
+                if self._key_listener is not None:
+                    self._key_listener.suppress_event()
+                return False
+            if vk == VK_DELETE:
+                self.delete_slice_requested.emit()
                 if self._key_listener is not None:
                     self._key_listener.suppress_event()
                 return False

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from clipwheel import __app_name__
 from clipwheel.capture import CaptureManager, resolve_capture_dir
 from clipwheel.config import ConfigManager, Settings
-from clipwheel.models import ClipItem
+from clipwheel.models import ClipItem, extract_openable_url
 from clipwheel.paster import PasteCoordinator
 from clipwheel.platform import get_platform_backend
 from clipwheel.storage import ClipboardStorage
@@ -155,19 +155,23 @@ class ClipWheelApp:
         self._triggers.toggle_mode_requested.connect(self._toggle_wheel_mode)
         self._triggers.page_requested.connect(self._on_page_requested)
         self._triggers.cursor_moved.connect(self._wheel.update_cursor_global)
+        self._triggers.delete_slice_requested.connect(self._wheel.delete_hovered_item)
+        self._triggers.ctrl_held_changed.connect(self._wheel.set_ctrl_held)
 
         # Triggers -> Ctrl+drag-select auto-copy
         self._triggers.ctrl_select_dragging.connect(self._copy_badge.show_armed)
         self._triggers.ctrl_select_copy_requested.connect(self._on_ctrl_select_copy_requested)
         self._triggers.ctrl_select_cancelled.connect(self._copy_badge.hide_if_armed)
 
-        # Wheel -> Paste / Launch / Capture / Pin
+        # Wheel -> Paste / Launch / URL / Capture / Pin / Delete
         self._wheel.item_selected.connect(self._on_item_selected)
         self._wheel.app_launched.connect(self._on_app_launched)
+        self._wheel.url_open_requested.connect(self._on_url_open_requested)
         self._wheel.capture_action_triggered.connect(self._on_capture_action)
         self._wheel.mode_toggle_requested.connect(self._toggle_wheel_mode)
         self._wheel.cancelled.connect(self._triggers.notify_wheel_cancelled)
         self._wheel.pin_toggled.connect(self._on_pin_toggled)
+        self._wheel.delete_requested.connect(self._on_delete_requested)
 
         # Capture -> Wheel / Tray / History
         self._capture.screenshot_saved.connect(self._on_screenshot_saved)
@@ -301,6 +305,13 @@ class ClipWheelApp:
         if not ok:
             self._notices.notify.emit(f"Could not launch: {item.short_label}")
 
+    def _on_url_open_requested(self, item: ClipItem) -> None:
+        url = extract_openable_url(item)
+        if not url:
+            return
+        if not self._platform.launch_target(url):
+            self._notices.notify.emit(f"Could not open URL: {item.short_label}")
+
     def _on_capture_action(self, action: str) -> None:
         screen = self._wheel.active_screen
         if action == "screenshot":
@@ -327,6 +338,15 @@ class ClipWheelApp:
 
     def _on_pin_toggled(self, item_id: int) -> None:
         self._storage.toggle_pin(item_id)
+        if self._wheel.is_open and self._wheel.current_mode == "clipboard":
+            items = self._storage.get_recent(limit=self._config.settings.max_history)
+            self._wheel.refresh_items(items)
+        if self._settings_dialog is not None and self._settings_dialog.isVisible():
+            self._settings_dialog.refresh_history_list()
+
+    def _on_delete_requested(self, item_id: int) -> None:
+        if not self._storage.delete_item(item_id):
+            return
         if self._wheel.is_open and self._wheel.current_mode == "clipboard":
             items = self._storage.get_recent(limit=self._config.settings.max_history)
             self._wheel.refresh_items(items)

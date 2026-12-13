@@ -25,6 +25,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QImage,
+    QKeyEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
@@ -42,7 +43,7 @@ from PySide6.QtWidgets import QFileIconProvider, QWidget
 
 from clipwheel.capture import format_rec_duration
 from clipwheel.config import Settings
-from clipwheel.models import ClipItem, ClipType
+from clipwheel.models import ClipItem, ClipType, extract_openable_url
 from clipwheel.ui.wheel_math import (
     CAPTURE_ARCS,
     capture_action_from_offset,
@@ -148,10 +149,12 @@ class RadialWheelWidget(QWidget):
 
     item_selected = Signal(object)  # ClipItem
     app_launched = Signal(object)  # ClipItem (ClipType.APP)
+    url_open_requested = Signal(object)  # ClipItem (open http/https URL in browser)
     capture_action_triggered = Signal(str)  # "screenshot" | "record"
     mode_toggle_requested = Signal()
     cancelled = Signal()
     pin_toggled = Signal(int)  # item_id
+    delete_requested = Signal(int)  # item_id
 
     def __init__(
         self,
@@ -180,6 +183,7 @@ class RadialWheelWidget(QWidget):
         self._hovered_index: int = -1
         self._hovered_capture: Optional[str] = None
         self._hold_mode: bool = True
+        self._ctrl_held: bool = False
         self._center = QPointF(400.0, 300.0)
         self._cursor_local = QPointF(400.0, 300.0)
         self._anim_progress: float = 1.0
@@ -232,6 +236,14 @@ class RadialWheelWidget(QWidget):
     @property
     def active_screen(self) -> Optional[QScreen]:
         return self._active_screen
+
+    def set_ctrl_held(self, held: bool) -> None:
+        """Update Ctrl modifier state while wheel is open (shows URL open hint)."""
+        held = bool(held)
+        if held != self._ctrl_held:
+            self._ctrl_held = held
+            if self.isVisible():
+                self.update()
 
     def set_recording_state(self, is_recording: bool, started_monotonic: float = 0.0) -> None:
         """Update whether desktop screen recording is currently active."""
@@ -332,6 +344,7 @@ class RadialWheelWidget(QWidget):
         self._hovered_index = -1
         self._hovered_capture = None
         self._hold_mode = hold_mode
+        self._ctrl_held = False
         self._hover_growth = [0.0] * settings.wheel_slices
         self._capture_growth = {"screenshot": 0.0, "record": 0.0}
 
@@ -399,15 +412,20 @@ class RadialWheelWidget(QWidget):
         self._mode = mode if mode in ("clipboard", "apps") else "clipboard"
         self._items = list(items)
         self._page = 0
+        self._ctrl_held = False
         self._hover_growth = [0.0] * self._get_settings().wheel_slices
         self._recompute_hover()
         self.update()
 
     def refresh_items(self, items: list[ClipItem]) -> None:
-        """Update displayed items while wheel remains open (e.g. after pinning)."""
+        """Update displayed items while wheel remains open (e.g. after pinning or deleting)."""
         self._items = list(items)
-        pages = total_pages(len(self._items), self._get_settings().wheel_slices)
+        slices = self._get_settings().wheel_slices
+        if len(self._hover_growth) != slices:
+            self._hover_growth = [0.0] * slices
+        pages = total_pages(len(self._items), slices)
         self._page = min(self._page, pages - 1)
+        self._recompute_hover()
         self.update()
 
     def close_wheel(self) -> None:
@@ -415,6 +433,7 @@ class RadialWheelWidget(QWidget):
         self._hover_timer.stop()
         self._rec_timer.stop()
         self._hovered_capture = None
+        self._ctrl_held = False
         self.hide()
         self._blurred_bg = None
 
@@ -545,10 +564,27 @@ class RadialWheelWidget(QWidget):
             self._recompute_hover()
             self.update()
 
+    def delete_hovered_item(self) -> Optional[int]:
+        """Request permanent deletion of the currently hovered clipboard item."""
+        if not self.isVisible() or self._mode != "clipboard" or self._hovered_capture is not None:
+            return None
+        page_items = self._current_page_items()
+        if not (0 <= self._hovered_index < len(page_items)):
+            return None
+        item = page_items[self._hovered_index]
+        if item.id is None or item.clip_type == ClipType.APP:
+            return None
+        self.delete_requested.emit(item.id)
+        return item.id
+
     def confirm_selection(self) -> Optional[ClipItem]:
         """Select currently hovered slice or capture arc, or cancel if in dead zone."""
         if not self.isVisible():
             return None
+        ctrl_now = bool(
+            self._ctrl_held
+            or (QGuiApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+        )
         if self._hovered_capture is not None:
             action = self._hovered_capture
             self.close_wheel()
@@ -562,11 +598,20 @@ class RadialWheelWidget(QWidget):
         if selected is not None:
             if selected.clip_type == ClipType.APP:
                 self.app_launched.emit(selected)
+            elif ctrl_now and extract_openable_url(selected) is not None:
+                self.url_open_requested.emit(selected)
             else:
                 self.item_selected.emit(selected)
         else:
             self.cancelled.emit()
         return selected
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Delete:
+            self.delete_hovered_item()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def cancel_wheel(self) -> None:
         if not self.isVisible():
@@ -1288,7 +1333,14 @@ class RadialWheelWidget(QWidget):
                 action_txt = "Release to paste" if self._hold_mode else "Click to paste"
             else:
                 self._paint_hub_text(painter, hub_r, item, pal)
-                action_txt = "Release to paste" if self._hold_mode else "Click to paste"
+                ctrl_now = bool(
+                    self._ctrl_held
+                    or (QGuiApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+                )
+                if ctrl_now and extract_openable_url(item) is not None:
+                    action_txt = "Release to open URL" if self._hold_mode else "Click to open URL"
+                else:
+                    action_txt = "Release to paste" if self._hold_mode else "Click to paste"
 
             hint_font = QFont("Segoe UI", 7)
             painter.setFont(hint_font)
@@ -1309,7 +1361,7 @@ class RadialWheelWidget(QWidget):
             switch_hint = "Space: Clipboard • Esc: cancel"
         else:
             title_text = "ClipWheel" if self._items else "History Empty"
-            switch_hint = "Space: Apps • Esc: cancel"
+            switch_hint = "Space: Apps • Del: remove"
         self._draw_crisp_text(
             painter,
             QRectF(-hub_r * 0.8, -32, hub_r * 1.6, 22),
@@ -1352,7 +1404,10 @@ class RadialWheelWidget(QWidget):
         if item.clip_type == ClipType.APP:
             kind = "QUICK LAUNCH"
         else:
-            kind = "RICH TEXT" if item.clip_type == ClipType.HTML else "TEXT"
+            if extract_openable_url(item) is not None:
+                kind = "LINK • Ctrl: Open"
+            else:
+                kind = "RICH TEXT" if item.clip_type == ClipType.HTML else "TEXT"
             if item.pinned:
                 kind = "PINNED • " + kind
         self._draw_crisp_text(

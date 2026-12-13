@@ -2,7 +2,7 @@
 
 A local-first Windows desktop clipboard history tool with a liquid-glass radial wheel picker.
 
-ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel centered on your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), scroll or press `Tab` to paginate older items, or push just past the top perimeter onto two slim outer capture arcs to **Screenshot** (drag region snip or click for full screen, copied straight into clipboard history & saved as PNG) or toggle **Screen Recording** (saved as H.264 `.mp4` with a floating capture-excluded `REC` timer HUD). You can also press `Space` (or `Ctrl+Alt+A` / optional Mouse Back hold) for the **Quick Launch** wheel and hold `Ctrl` while drag-selecting text to copy automatically—100% offline with zero network access, password-manager exclusion, and optional Windows DPAPI/Fernet encryption at rest.
+ClipWheel runs quietly in the Windows system tray and saves everything you copy—plain text, rich HTML formatting, screenshots, and images—into a private local SQLite history. Hold the **Middle Mouse Button** (or press `Ctrl+Alt+V`) anywhere to open a blurred, water-transparent radial wheel centered on your cursor without stealing focus from your active app: move toward a slice to preview it, release to auto-paste directly into editors, browsers, or chat apps (with optional automatic clipboard restore), press `Del` on a hovered slice to remove it immediately, hold `Ctrl` when releasing on a URL to open it in your browser, scroll or press `Tab` to paginate older items, or push just past the top perimeter onto two slim outer capture arcs to **Screenshot** (drag region snip or click for full screen, copied straight into clipboard history & saved as PNG) or toggle **Screen Recording** (saved as H.264 `.mp4` with a floating capture-excluded `REC` timer HUD). You can also press `Space` (or `Ctrl+Alt+A` / optional Mouse Back hold) for the **Quick Launch** wheel and hold `Ctrl` while drag-selecting text to copy automatically—100% offline with zero network access, password-manager exclusion, and optional Windows DPAPI/Fernet encryption at rest.
 
 ## Screenshots
 
@@ -60,6 +60,7 @@ Copypaste/
     ├── test_watcher.py             # Exclusion flags, ignored apps, pause & self-suppression
     ├── test_wheel_math.py          # Clockwise slice math, capture-arc hit-testing, edge clamping, paging
     ├── test_triggers.py            # Middle-click replay vs 200ms hold state machine, Esc absorb, hotkey parser
+    ├── test_wheel_actions.py       # Quick Delete (Del) & Ctrl+release Open URL wheel behavior tests
     ├── test_paster.py              # Paste + clipboard restore + manual-paste fallback
     └── test_win32_media.py         # Win32 DIB <-> PNG conversion & browser image+HTML precedence
 ```
@@ -136,6 +137,8 @@ pytest -v
 - [ ] Move mouse in any direction -> corresponding slice grows and center hub shows full preview.
 - [ ] Release middle button in the center dead zone, or press `Esc` -> closes without pasting.
 - [ ] Scroll mouse wheel or press `Tab` while wheel is open -> pages through items beyond 8 without scrolling the app underneath.
+- [ ] Press `Del` while hovering a clipboard slice -> deletes that item immediately without closing the wheel or passing `Del` to the app underneath.
+- [ ] Hover a copied `http://` / `https://` URL and hold `Ctrl` while releasing -> opens the link directly in your default browser instead of pasting.
 - [ ] Test on a secondary monitor with different DPI scaling (e.g. 100% vs 150%) -> wheel renders centered on cursor and avoids clipping at screen edges.
 
 ### Paste & Compatibility

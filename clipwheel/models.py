@@ -7,6 +7,7 @@ from enum import Enum
 from pathlib import Path
 import time
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 
 class ClipType(str, Enum):
@@ -120,3 +121,16 @@ class ClipItem:
         if len(snippet) > 160:
             snippet = snippet[:157] + "…"
         return snippet
+
+
+def extract_openable_url(item: Optional[ClipItem]) -> Optional[str]:
+    """Return a clean http/https URL if item represents a standalone web link."""
+    if item is None or item.clip_type not in (ClipType.TEXT, ClipType.HTML):
+        return None
+    raw = (item.text_content or "").strip()
+    if not raw or len(raw) > 2048 or any(ch.isspace() for ch in raw):
+        return None
+    parts = urlsplit(raw)
+    if parts.scheme.lower() in ("http", "https") and bool(parts.netloc):
+        return raw
+    return None
