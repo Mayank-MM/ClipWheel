@@ -176,6 +176,7 @@ class ClipWheelApp:
         # Capture -> Wheel / Tray / History
         self._capture.screenshot_saved.connect(self._on_screenshot_saved)
         self._capture.recording_state_changed.connect(self._on_recording_state_changed)
+        self._capture.recording_paused_changed.connect(self._on_recording_paused_changed)
         self._capture.notice.connect(lambda msg: self._notices.notify.emit(msg))
 
         # Tray -> Actions
@@ -183,6 +184,7 @@ class ClipWheelApp:
         self._tray.show_apps_wheel_triggered.connect(lambda: self._open_apps_wheel(False))
         self._tray.capture_screenshot_triggered.connect(lambda: self._capture.request_screenshot())
         self._tray.toggle_recording_triggered.connect(lambda: self._capture.toggle_recording())
+        self._tray.toggle_pause_recording_triggered.connect(self._capture.toggle_pause_recording)
         self._tray.open_captures_folder_triggered.connect(self._open_captures_folder)
         self._tray.open_settings_triggered.connect(self._open_settings)
         self._tray.toggle_pause_triggered.connect(self._on_toggle_pause)
@@ -328,6 +330,10 @@ class ClipWheelApp:
     def _on_recording_state_changed(self, is_recording: bool, started_monotonic: float) -> None:
         self._wheel.set_recording_state(is_recording, started_monotonic)
         self._tray.set_recording_state(is_recording)
+
+    def _on_recording_paused_changed(self, is_paused: bool) -> None:
+        self._wheel.set_recording_paused(is_paused, self._capture.recording_elapsed_seconds)
+        self._tray.set_recording_paused(is_paused)
 
     def _open_captures_folder(self) -> None:
         kind = "recordings" if self._capture.is_recording else "screenshots"

@@ -78,6 +78,7 @@ class Settings:
     ctrl_select_min_drag_px: int = 6
     capture_dock_enabled: bool = True
     screenshot_mode: str = "region"  # "region" | "fullscreen"
+    recording_mode: str = "region"  # "region" | "fullscreen"
     save_captures_to_disk: bool = True
     capture_dir: str = ""
     record_audio: bool = False
@@ -107,6 +108,8 @@ class Settings:
             self.apps_trigger_mode = "hotkey"
         if self.screenshot_mode not in ("region", "fullscreen"):
             self.screenshot_mode = "region"
+        if self.recording_mode not in ("region", "fullscreen"):
+            self.recording_mode = "region"
         self.capture_dir = str(self.capture_dir or "").strip()
         cleaned_apps: list[dict[str, str]] = []
         for raw in self.quick_apps:

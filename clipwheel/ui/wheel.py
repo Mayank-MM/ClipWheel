@@ -193,6 +193,8 @@ class RadialWheelWidget(QWidget):
         self._hover_growth: list[float] = []
         self._capture_growth: dict[str, float] = {"screenshot": 0.0, "record": 0.0}
         self._is_recording: bool = False
+        self._is_recording_paused: bool = False
+        self._paused_elapsed_sec: int = 0
         self._recording_started_monotonic: float = 0.0
         self._active_screen: Optional[QScreen] = None
         self._no_activate_applied = False
@@ -248,8 +250,11 @@ class RadialWheelWidget(QWidget):
     def set_recording_state(self, is_recording: bool, started_monotonic: float = 0.0) -> None:
         """Update whether desktop screen recording is currently active."""
         self._is_recording = bool(is_recording)
+        if not self._is_recording:
+            self._is_recording_paused = False
+            self._paused_elapsed_sec = 0
         self._recording_started_monotonic = started_monotonic if is_recording else 0.0
-        if self._is_recording and self.isVisible():
+        if self._is_recording and not self._is_recording_paused and self.isVisible():
             if not self._rec_timer.isActive():
                 self._rec_timer.start()
         else:
@@ -257,8 +262,25 @@ class RadialWheelWidget(QWidget):
         if self.isVisible():
             self.update()
 
+    def set_recording_paused(self, is_paused: bool, elapsed_sec: int = 0) -> None:
+        """Update whether an active screen recording is paused."""
+        self._is_recording_paused = bool(is_paused) if self._is_recording else False
+        if self._is_recording_paused:
+            self._paused_elapsed_sec = max(0, int(elapsed_sec))
+            self._rec_timer.stop()
+        elif self._is_recording:
+            self._recording_started_monotonic = time.monotonic() - max(0, int(elapsed_sec))
+            if self.isVisible() and not self._rec_timer.isActive():
+                self._rec_timer.start()
+        if self.isVisible():
+            self.update()
+
     def _recording_elapsed_sec(self) -> int:
-        if not self._is_recording or self._recording_started_monotonic <= 0:
+        if not self._is_recording:
+            return 0
+        if self._is_recording_paused:
+            return self._paused_elapsed_sec
+        if self._recording_started_monotonic <= 0:
             return 0
         return max(0, int(time.monotonic() - self._recording_started_monotonic))
 
@@ -884,7 +906,8 @@ class RadialWheelWidget(QWidget):
         if action_id == "screenshot":
             label = "Screenshot"
         elif self._is_recording:
-            label = f"Stop {format_rec_duration(self._recording_elapsed_sec())}"
+            prefix = "Paused" if self._is_recording_paused else "Stop"
+            label = f"{prefix} {format_rec_duration(self._recording_elapsed_sec())}"
         else:
             label = "Record"
 
@@ -1241,14 +1264,19 @@ class RadialWheelWidget(QWidget):
                 hint = "Release to capture" if self._hold_mode else "Click to capture"
             else:
                 if self._is_recording:
-                    hdr = f"RECORDING • {format_rec_duration(self._recording_elapsed_sec())}"
+                    prefix = "RECORDING PAUSED" if self._is_recording_paused else "RECORDING"
+                    hdr = f"{prefix} • {format_rec_duration(self._recording_elapsed_sec())}"
                     hdr_col = pal.record_dot
                     body = "Stop & save screen\nrecording as MP4"
                     hint = "Release to stop" if self._hold_mode else "Click to stop"
                 else:
                     hdr = "SCREEN RECORD"
                     hdr_col = pal.accent
-                    body = "Toggle video capture\nSaves MP4 to Videos"
+                    body = (
+                        "Full active screen\nSaves MP4 to Videos"
+                        if settings.recording_mode == "fullscreen"
+                        else "Drag region to record\nClick/Enter: full screen"
+                    )
                     hint = "Release to start" if self._hold_mode else "Click to start"
 
             self._draw_crisp_text(

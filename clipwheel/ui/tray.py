@@ -59,6 +59,7 @@ class ClipWheelTray(QSystemTrayIcon):
     show_apps_wheel_triggered = Signal()
     capture_screenshot_triggered = Signal()
     toggle_recording_triggered = Signal()
+    toggle_pause_recording_triggered = Signal()
     open_captures_folder_triggered = Signal()
     open_settings_triggered = Signal()
     toggle_pause_triggered = Signal(bool)
@@ -78,6 +79,7 @@ class ClipWheelTray(QSystemTrayIcon):
         self._get_settings = get_settings
         self._get_recent_items = get_recent_items
         self._is_recording = False
+        self._is_recording_paused = False
 
         self._menu = QMenu()
         self._show_action = QAction("Show Wheel Now", self._menu)
@@ -91,6 +93,10 @@ class ClipWheelTray(QSystemTrayIcon):
 
         self._record_action = QAction("Start Screen Recording", self._menu)
         self._record_action.triggered.connect(self.toggle_recording_triggered.emit)
+
+        self._pause_recording_action = QAction("Pause Screen Recording", self._menu)
+        self._pause_recording_action.triggered.connect(self.toggle_pause_recording_triggered.emit)
+        self._pause_recording_action.setVisible(False)
 
         self._open_captures_action = QAction("Open Captures Folder", self._menu)
         self._open_captures_action.triggered.connect(self.open_captures_folder_triggered.emit)
@@ -131,6 +137,7 @@ class ClipWheelTray(QSystemTrayIcon):
         self._menu.addSeparator()
         self._menu.addAction(self._screenshot_action)
         self._menu.addAction(self._record_action)
+        self._menu.addAction(self._pause_recording_action)
         self._menu.addAction(self._open_captures_action)
         self._menu.addSeparator()
         self._menu.addAction(self._pause_action)
@@ -150,6 +157,12 @@ class ClipWheelTray(QSystemTrayIcon):
 
     def set_recording_state(self, is_recording: bool) -> None:
         self._is_recording = bool(is_recording)
+        if not self._is_recording:
+            self._is_recording_paused = False
+        self.sync_from_settings()
+
+    def set_recording_paused(self, is_paused: bool) -> None:
+        self._is_recording_paused = bool(is_paused) if self._is_recording else False
         self.sync_from_settings()
 
     def sync_from_settings(self) -> None:
@@ -160,9 +173,13 @@ class ClipWheelTray(QSystemTrayIcon):
         self._record_action.setText(
             "Stop Screen Recording" if self._is_recording else "Start Screen Recording"
         )
+        self._pause_recording_action.setVisible(self._is_recording)
+        self._pause_recording_action.setText(
+            "Resume Screen Recording" if self._is_recording_paused else "Pause Screen Recording"
+        )
         self.setIcon(create_tray_icon(paused=s.paused))
         if self._is_recording:
-            status = "Recording"
+            status = "Recording Paused" if self._is_recording_paused else "Recording"
         elif s.paused:
             status = "Paused"
         else:

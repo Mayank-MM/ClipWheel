@@ -245,6 +245,11 @@ class SettingsDialog(QDialog):
         self._screenshot_mode_combo.addItem("Instant Full Screen", "fullscreen")
         form.addRow("Screenshot mode:", self._screenshot_mode_combo)
 
+        self._recording_mode_combo = QComboBox()
+        self._recording_mode_combo.addItem("Region Select (click for Full Screen)", "region")
+        self._recording_mode_combo.addItem("Instant Full Screen", "fullscreen")
+        form.addRow("Screen record mode:", self._recording_mode_combo)
+
         self._save_captures_check = QCheckBox(
             "Save screenshots as PNG files in Pictures\\ClipWheel"
         )
@@ -483,6 +488,8 @@ class SettingsDialog(QDialog):
         self._capture_dock_check.setChecked(s.capture_dock_enabled)
         shot_idx = self._screenshot_mode_combo.findData(s.screenshot_mode)
         self._screenshot_mode_combo.setCurrentIndex(max(0, shot_idx))
+        rec_idx = self._recording_mode_combo.findData(s.recording_mode)
+        self._recording_mode_combo.setCurrentIndex(max(0, rec_idx))
         self._save_captures_check.setChecked(s.save_captures_to_disk)
         self._record_audio_check.setChecked(s.record_audio)
 
@@ -598,6 +605,7 @@ class SettingsDialog(QDialog):
             ctrl_select_min_drag_px=self._ctrl_select_drag_spin.value(),
             capture_dock_enabled=self._capture_dock_check.isChecked(),
             screenshot_mode=str(self._screenshot_mode_combo.currentData()),
+            recording_mode=str(self._recording_mode_combo.currentData()),
             save_captures_to_disk=self._save_captures_check.isChecked(),
             capture_dir=cur.capture_dir,
             record_audio=self._record_audio_check.isChecked(),
